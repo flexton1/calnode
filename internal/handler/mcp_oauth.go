@@ -28,16 +28,18 @@ import (
 // accepts cno_ API keys so scripted/programmatic callers keep working.
 
 const (
-	mcpAccessTokenTTL = 30 * 24 * time.Hour // access-token lifetime
-	mcpAuthCodeTTL    = 2 * time.Minute     // authorization-code lifetime (single use)
+	mcpAccessTokenTTL     = 30 * 24 * time.Hour // access-token lifetime
+	mcpAuthCodeTTL        = 2 * time.Minute     // authorization-code lifetime (single use)
+	mcpManagementGrantKey = "management_granted"
 )
 
 // mcpCaller is the workspace user a /mcp request is authenticated as, with whether they
 // have full-workspace (admin/owner) access. Bound to the request context by
 // MCPCallerMiddleware so the tools can scope by role.
 type mcpCaller struct {
-	UserID  string
-	IsAdmin bool // owner or admin → full workspace access
+	UserID      string
+	IsAdmin     bool // owner or admin → full workspace access
+	LegacyGrant bool // OAuth consent predates the workspace management tools
 }
 
 type mcpCallerKey struct{}
@@ -112,27 +114,30 @@ func (h *Handler) userHostsBooking(ctx context.Context, userID, bookingID string
 }
 
 // MCPCallerMiddleware resolves the bearer-authenticated user (set by RequireBearerToken)
-// into an mcpCaller with their role and binds it to the request context, so the MCP
-// tools can scope by role. Must run after RequireBearerToken. Exported for the server
-// package to wire. No token (shouldn't happen behind RequireBearerToken) → no caller
-// bound, which the tools treat as full access — so this MUST stay behind the bearer guard.
+// and binds their current role and consent to the request context. It runs after
+// RequireBearerToken. Only stdio calls may legitimately lack a bound caller.
 func (h *Handler) MCPCallerMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ti := auth.TokenInfoFromContext(r.Context()); ti != nil && ti.UserID != "" {
-			var owner, admin bool
-			_ = h.db.QueryRowContext(r.Context(),
-				`SELECT is_owner, is_admin FROM users WHERE id = ?`, ti.UserID).Scan(&owner, &admin)
-			r = r.WithContext(withMCPCaller(r.Context(), mcpCaller{UserID: ti.UserID, IsAdmin: owner || admin}))
+		ti := auth.TokenInfoFromContext(r.Context())
+		if ti == nil || ti.UserID == "" {
+			h.writeError(w, http.StatusUnauthorized, "authentication required")
+			return
 		}
-		next.ServeHTTP(w, r)
+		user, err := h.mcpActiveUser(r.Context(), ti.UserID)
+		if err != nil {
+			h.writeError(w, http.StatusUnauthorized, "MCP caller is unavailable")
+			return
+		}
+		managementGranted, _ := ti.Extra[mcpManagementGrantKey].(bool)
+		ctx := context.WithValue(r.Context(), ctxKeyUser, user)
+		ctx = withMCPCaller(ctx, mcpCaller{UserID: user.ID, IsAdmin: user.IsAdmin, LegacyGrant: !managementGranted})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
 // VerifyMCPBearer authenticates a /mcp request. It accepts either an OAuth access token
-// issued by this server or a cno_ API key, returning the resolved workspace user. The
-// MCP tools are workspace-scoped, so the identity is used only for audit (last_used_at),
-// not to narrow what the tools can do. Exported for the server package to wire as the
-// auth.RequireBearerToken verifier.
+// issued by this server or a cno_ API key, returning the resolved workspace user and
+// whether the credential grants access to workspace management tools.
 func (h *Handler) VerifyMCPBearer(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	hash := hashAPIKey(token)
 
@@ -141,11 +146,12 @@ func (h *Handler) VerifyMCPBearer(ctx context.Context, token string, _ *http.Req
 	// on users.archived_at, and without the same check here an archived member's
 	// connected agent bearer would keep validating after offboarding.
 	var userID, expiresAt string
+	var managementGranted bool
 	err := h.db.QueryRowContext(ctx, `
-		SELECT t.user_id, t.expires_at FROM oauth_access_tokens t
+		SELECT t.user_id, t.expires_at, t.management_granted FROM oauth_access_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = ? AND u.archived_at IS NULL`, hash).
-		Scan(&userID, &expiresAt)
+		Scan(&userID, &expiresAt, &managementGranted)
 	if err == nil {
 		exp, _ := time.Parse(time.RFC3339, expiresAt)
 		if time.Now().UTC().After(exp) {
@@ -153,7 +159,7 @@ func (h *Handler) VerifyMCPBearer(ctx context.Context, token string, _ *http.Req
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		_, _ = h.db.ExecContext(ctx, `UPDATE oauth_access_tokens SET last_used_at = ? WHERE token_hash = ?`, now, hash)
-		return &auth.TokenInfo{UserID: userID, Expiration: exp}, nil
+		return &auth.TokenInfo{UserID: userID, Expiration: exp, Extra: map[string]any{mcpManagementGrantKey: managementGranted}}, nil
 	}
 
 	// API key fallback (programmatic callers).
@@ -164,7 +170,7 @@ func (h *Handler) VerifyMCPBearer(ctx context.Context, token string, _ *http.Req
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		_, _ = h.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE key_hash = ?`, now, hash)
 		// API keys don't expire; report a far-future expiry so the SDK doesn't reject it.
-		return &auth.TokenInfo{UserID: keyUser, Expiration: time.Now().Add(mcpAccessTokenTTL)}, nil
+		return &auth.TokenInfo{UserID: keyUser, Expiration: time.Now().Add(mcpAccessTokenTTL), Extra: map[string]any{mcpManagementGrantKey: true}}, nil
 	}
 
 	return nil, auth.ErrInvalidToken

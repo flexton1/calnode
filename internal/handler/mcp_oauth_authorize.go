@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +36,8 @@ const oauthReturnCookie = "calnode_oauth_return"
 // cross-site POST case in current browsers, but this is deliberate defense-in-depth:
 // a token tied to having actually been served the consent HTML, independent of
 // SameSite enforcement.
-const oauthCSRFCookie = "calnode_oauth_csrf"
+// Use a new cookie name when the consent screen grants new permissions.
+const oauthCSRFCookie = "calnode_oauth_csrf_v2"
 
 // authRequest is a validated /oauth/authorize request.
 type authRequest struct {
@@ -72,7 +75,7 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
 <body><div class="card">
   <h1>Connect to {{.Business}}</h1>
   <p><span class="who">{{.ClientName}}</span> wants to access your scheduling workspace as <span class="who">{{.UserEmail}}</span>.</p>
-  <div class="scope">It will be able to read your event types and availability, and create, reschedule, and cancel bookings on your behalf.</div>
+  <div class="scope">This app can read and manage event types, booking links, availability, and bookings on your behalf. It can read meeting notes and transcripts you can access. If your workspace role allows it, it can also invite members, manage teams, and reassign bookings.</div>
   <form method="post" action="/oauth/authorize">
     <input type="hidden" name="response_type" value="{{.AR.ResponseType}}">
     <input type="hidden" name="client_id" value="{{.AR.ClientID}}">
@@ -160,8 +163,8 @@ func (h *Handler) AuthorizeMCPDecision(w http.ResponseWriter, r *http.Request) {
 	expires := time.Now().UTC().Add(mcpAuthCodeTTL).Format(time.RFC3339)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := h.db.ExecContext(r.Context(), `
-		INSERT INTO oauth_auth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, resource, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO oauth_auth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, resource, expires_at, created_at, management_granted)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
 		hashAPIKey(code), ar.ClientID, userID, ar.RedirectURI, ar.CodeChallenge, ar.Scope, ar.Resource, expires, now); err != nil {
 		h.logger.ErrorContext(r.Context(), "oauth: store auth code", "error", err)
 		h.redirectAuthError(w, r, ar, "server_error", "could not issue code")
@@ -211,16 +214,22 @@ func (h *Handler) tokenAuthCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userID, storedClient, storedRedirect, challenge, scope, resource, expiresAt string
+	var managementGranted bool
+	// Consume the code and read its grant in the same statement so overlapping
+	// requests cannot both exchange it.
 	err := h.db.QueryRowContext(r.Context(), `
-		SELECT user_id, client_id, redirect_uri, code_challenge, scope, resource, expires_at
-		FROM oauth_auth_codes WHERE code_hash = ?`, hashAPIKey(code)).
-		Scan(&userID, &storedClient, &storedRedirect, &challenge, &scope, &resource, &expiresAt)
-	if err != nil {
+		DELETE FROM oauth_auth_codes WHERE code_hash = ?
+		RETURNING user_id, client_id, redirect_uri, code_challenge, scope, resource, expires_at, management_granted`, hashAPIKey(code)).
+		Scan(&userID, &storedClient, &storedRedirect, &challenge, &scope, &resource, &expiresAt, &managementGranted)
+	if errors.Is(err, sql.ErrNoRows) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "unknown or used authorization code")
 		return
 	}
-	// Single use: consume immediately, whatever happens next.
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM oauth_auth_codes WHERE code_hash = ?`, hashAPIKey(code))
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "oauth: consume authorization code", "error", err)
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not exchange authorization code")
+		return
+	}
 
 	if exp, _ := time.Parse(time.RFC3339, expiresAt); time.Now().UTC().After(exp) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code expired")
@@ -235,7 +244,7 @@ func (h *Handler) tokenAuthCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.issueAndWriteTokens(w, r, clientID, userID, scope, resource, "")
+	h.issueAndWriteTokens(w, r, clientID, userID, scope, resource, "", managementGranted)
 }
 
 func (h *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request) {
@@ -245,15 +254,16 @@ func (h *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 		return
 	}
-	var id, userID, storedClient, scope, resource string
+	var userID, storedClient, scope, resource string
 	// Archived users refresh nothing: their access tokens no longer validate
 	// (VerifyMCPBearer filters on archived_at), so minting fresh ones here
 	// would hand live credential material to a dead account.
+	oldRefreshHash := hashAPIKey(refresh)
 	err := h.db.QueryRowContext(r.Context(), `
-		SELECT t.id, t.user_id, t.client_id, t.scope, t.resource FROM oauth_access_tokens t
+		SELECT t.user_id, t.client_id, t.scope, t.resource FROM oauth_access_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.refresh_hash = ? AND u.archived_at IS NULL`,
-		hashAPIKey(refresh)).Scan(&id, &userID, &storedClient, &scope, &resource)
+		oldRefreshHash).Scan(&userID, &storedClient, &scope, &resource)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "unknown refresh token")
 		return
@@ -262,28 +272,38 @@ func (h *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
 		return
 	}
-	h.issueAndWriteTokens(w, r, storedClient, userID, scope, resource, id)
+	h.issueAndWriteTokens(w, r, storedClient, userID, scope, resource, oldRefreshHash, false)
 }
 
 // issueAndWriteTokens mints a fresh access+refresh token pair and writes the token
-// response. When replaceID is non-empty the existing row is rotated in place (refresh);
-// otherwise a new row is inserted (authorization_code).
-func (h *Handler) issueAndWriteTokens(w http.ResponseWriter, r *http.Request, clientID, userID, scope, resource, replaceID string) {
+// response. A refresh rotates the row only while the old token is current.
+func (h *Handler) issueAndWriteTokens(w http.ResponseWriter, r *http.Request, clientID, userID, scope, resource, oldRefreshHash string, managementGranted bool) {
 	access := "mcat_" + randHex(32)
 	refresh := "mcrt_" + randHex(32)
 	now := time.Now().UTC()
 	exp := now.Add(mcpAccessTokenTTL)
 
 	var err error
-	if replaceID != "" {
-		_, err = h.db.ExecContext(r.Context(), `
+	if oldRefreshHash != "" {
+		var res sql.Result
+		res, err = h.db.ExecContext(r.Context(), `
 			UPDATE oauth_access_tokens SET token_hash = ?, refresh_hash = ?, expires_at = ?, last_used_at = NULL
-			WHERE id = ?`, hashAPIKey(access), hashAPIKey(refresh), exp.Format(time.RFC3339), replaceID)
+			WHERE refresh_hash = ? AND EXISTS (
+				SELECT 1 FROM users WHERE id = oauth_access_tokens.user_id AND archived_at IS NULL
+			)`, hashAPIKey(access), hashAPIKey(refresh), exp.Format(time.RFC3339), oldRefreshHash)
+		if err == nil {
+			var changed int64
+			changed, err = res.RowsAffected()
+			if err == nil && changed == 0 {
+				writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "unknown refresh token")
+				return
+			}
+		}
 	} else {
 		_, err = h.db.ExecContext(r.Context(), `
-			INSERT INTO oauth_access_tokens (id, token_hash, refresh_hash, client_id, user_id, scope, resource, expires_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			uid.New(), hashAPIKey(access), hashAPIKey(refresh), clientID, userID, scope, resource, exp.Format(time.RFC3339), now.Format(time.RFC3339Nano))
+			INSERT INTO oauth_access_tokens (id, token_hash, refresh_hash, client_id, user_id, scope, resource, expires_at, created_at, management_granted)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			uid.New(), hashAPIKey(access), hashAPIKey(refresh), clientID, userID, scope, resource, exp.Format(time.RFC3339), now.Format(time.RFC3339Nano), managementGranted)
 	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "oauth: issue token", "error", err)
@@ -294,10 +314,22 @@ func (h *Handler) issueAndWriteTokens(w http.ResponseWriter, r *http.Request, cl
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	// hand-rolled to keep field order conventional
-	resp := `{"access_token":"` + access + `","token_type":"Bearer","expires_in":` +
-		strconv.Itoa(int(mcpAccessTokenTTL.Seconds())) + `,"refresh_token":"` + refresh + `","scope":"` + scope + `"}`
-	_, _ = w.Write([]byte(resp))
+	response := struct {
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int    `json:"expires_in"`
+		RefreshToken string `json:"refresh_token"`
+		Scope        string `json:"scope"`
+	}{
+		AccessToken:  access,
+		TokenType:    "Bearer",
+		ExpiresIn:    int(mcpAccessTokenTTL.Seconds()),
+		RefreshToken: refresh,
+		Scope:        scope,
+	}
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		h.logger.ErrorContext(r.Context(), "oauth: write token response", "error", err)
+	}
 }
 
 // parseAuthRequest validates an /oauth/authorize request from a param getter. The

@@ -69,6 +69,9 @@ func TestMCP_OAuthFlow(t *testing.T) {
 	if grec.Code != http.StatusOK || !strings.Contains(grec.Body.String(), "Allow") || !strings.Contains(grec.Body.String(), "Claude") {
 		t.Fatalf("consent render: %d — %s", grec.Code, grec.Body.String())
 	}
+	if !strings.Contains(grec.Body.String(), "read and manage event types") || !strings.Contains(grec.Body.String(), "invite members") {
+		t.Fatal("consent screen did not disclose the management tools")
+	}
 	// form-action CSP must allow the client's redirect origin, or the browser blocks the
 	// post-consent redirect back to the client (enforced across redirects).
 	if csp := grec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "https://claude.ai") {
@@ -76,7 +79,7 @@ func TestMCP_OAuthFlow(t *testing.T) {
 	}
 	var csrfCookie *http.Cookie
 	for _, c := range grec.Result().Cookies() {
-		if c.Name == "calnode_oauth_csrf" {
+		if strings.HasPrefix(c.Name, "calnode_oauth_csrf_") {
 			csrfCookie = c
 		}
 	}
@@ -110,61 +113,93 @@ func TestMCP_OAuthFlow(t *testing.T) {
 		return code
 	}
 
-	token := func(t *testing.T, form url.Values) (*httptest.ResponseRecorder, map[string]any) {
-		t.Helper()
+	tokenRequest := func(form url.Values) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		h.TokenMCP(rec, req)
+		return rec
+	}
+	decodeToken := func(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
 		var body map[string]any
-		json.Unmarshal(rec.Body.Bytes(), &body)
-		return rec, body
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("token response was not valid JSON: %v", err)
+		}
+		return body
+	}
+	exchangeWithRetries := func(t *testing.T, form url.Values) map[string]any {
+		t.Helper()
+		const attempts = 8
+		start := make(chan struct{})
+		responses := make(chan *httptest.ResponseRecorder, attempts)
+		for range attempts {
+			go func() {
+				<-start
+				responses <- tokenRequest(form)
+			}()
+		}
+		close(start)
+		var success map[string]any
+		for range attempts {
+			rec := <-responses
+			body := decodeToken(t, rec)
+			switch {
+			case rec.Code == http.StatusOK && success == nil:
+				success = body
+			case rec.Code == http.StatusBadRequest && body["error"] == "invalid_grant":
+				// Another request exchanged the same credential first.
+			default:
+				t.Errorf("unexpected %s retry response: HTTP %d, error %v", form.Get("grant_type"), rec.Code, body["error"])
+			}
+		}
+		if success == nil {
+			t.Fatalf("all %s requests failed", form.Get("grant_type"))
+		}
+		return success
 	}
 
-	// 3. Exchange the code for tokens.
+	// 3. Only one request can exchange the authorization code.
 	code := getCode(t)
-	rec, body := token(t, url.Values{
+	body := exchangeWithRetries(t, url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"client_id":     {reg.ClientID},
 		"redirect_uri":  {redirectURI},
 		"code_verifier": {verifier},
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("token: %d — %s", rec.Code, rec.Body.String())
-	}
 	access := mustString(t, body, "access_token", "token exchange")
 	refresh := mustString(t, body, "refresh_token", "token exchange")
-	if access == "" || refresh == "" {
-		t.Fatalf("token: missing tokens: %v", body)
+	if access == "" || refresh == "" || body["scope"] != "mcp" || body["token_type"] != "Bearer" {
+		t.Fatal("token response is missing the expected credentials, scope or type")
 	}
 
 	// 4. The access token authenticates as the workspace user on /mcp.
 	info, err := h.VerifyMCPBearer(context.Background(), access, nil)
-	if err != nil || info == nil || info.UserID != userID {
-		t.Fatalf("VerifyMCPBearer(access) = %+v, %v; want UserID=%s", info, err, userID)
+	if err != nil || info == nil || info.UserID != userID || info.Extra["management_granted"] != true {
+		t.Fatalf("VerifyMCPBearer(access) = %+v, %v; want management grant for %s", info, err, userID)
 	}
 
-	// 5. Refresh rotates to a new working access token.
-	rec, body = token(t, url.Values{
+	// 5. Only one refresh succeeds and its token keeps the management grant.
+	body = exchangeWithRetries(t, url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refresh},
 		"client_id":     {reg.ClientID},
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("refresh: %d — %s", rec.Code, rec.Body.String())
-	}
 	newAccess := mustString(t, body, "access_token", "refresh grant")
 	if newAccess == "" || newAccess == access {
 		t.Fatalf("refresh: expected a new access token, got %q", newAccess)
 	}
-	if info, err := h.VerifyMCPBearer(context.Background(), newAccess, nil); err != nil || info.UserID != userID {
+	if info, err := h.VerifyMCPBearer(context.Background(), newAccess, nil); err != nil || info.UserID != userID || info.Extra["management_granted"] != true {
 		t.Fatalf("VerifyMCPBearer(refreshed) failed: %+v, %v", info, err)
+	}
+	if _, err := h.VerifyMCPBearer(context.Background(), access, nil); err == nil {
+		t.Fatal("previous access token still works after it was rotated")
 	}
 
 	// 6. PKCE is enforced: a fresh code with the wrong verifier is rejected.
 	badCode := getCode(t)
-	rec, _ = token(t, url.Values{
+	rec = tokenRequest(url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {badCode},
 		"client_id":     {reg.ClientID},
@@ -258,11 +293,22 @@ func TestMCP_OAuthConsentCSRF(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(session)
-	req.AddCookie(&http.Cookie{Name: "calnode_oauth_csrf", Value: "actual-value"})
+	req.AddCookie(&http.Cookie{Name: "calnode_oauth_csrf_v2", Value: "actual-value"})
 	rec = httptest.NewRecorder()
 	h.AuthorizeMCPDecision(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("mismatched csrf: code=%d; want 400", rec.Code)
+	}
+
+	form.Set("csrf", "old-page-nonce")
+	req = httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(session)
+	req.AddCookie(&http.Cookie{Name: "calnode_oauth_csrf", Value: "old-page-nonce"})
+	rec = httptest.NewRecorder()
+	h.AuthorizeMCPDecision(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("old consent form: code=%d; want 400", rec.Code)
 	}
 }
 
@@ -289,7 +335,7 @@ func TestMCP_OAuthDeny(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "calnode_session", Value: sessID})
-	req.AddCookie(&http.Cookie{Name: "calnode_oauth_csrf", Value: "nonce"})
+	req.AddCookie(&http.Cookie{Name: "calnode_oauth_csrf_v2", Value: "nonce"})
 	rec = httptest.NewRecorder()
 	h.AuthorizeMCPDecision(rec, req)
 	loc := rec.Header().Get("Location")
@@ -349,7 +395,7 @@ func TestMCP_OAuthBearerRejectedWhenArchived(t *testing.T) {
 	// The rotated access token validates while the user is live — so its
 	// post-archive rejection below proves the archive check, not a broken
 	// rotation.
-	if info, err := h.VerifyMCPBearer(context.Background(), access, nil); err != nil || info.UserID != userID {
+	if info, err := h.VerifyMCPBearer(context.Background(), access, nil); err != nil || info.UserID != userID || info.Extra["management_granted"] != false {
 		t.Fatalf("VerifyMCPBearer(rotated) before archive = %+v, %v; want UserID=%s", info, err, userID)
 	}
 

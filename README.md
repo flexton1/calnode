@@ -119,15 +119,26 @@ Wire booking lifecycle events (`booking.created` / `.rescheduled` / `.cancelled`
 to n8n / Make / your own service with HMAC-signed webhooks — all configured through
 the API, not buried in a UI.
 
-**Native MCP server.** A Model Context Protocol server is compiled *into* the binary
-(official Go SDK), exposing ten first-class tools — `list_event_types`,
-`get_event_type`, `get_available_slots`, `create_booking`, `get_booking`,
-`reschedule_booking`, `cancel_booking`, `list_bookings`,
-`get_meeting_notes`, `get_transcript`. Owners and admins can pass
-`skip_availability` to `create_booking` and `reschedule_booking` for a time outside
-normal availability (never past the double-booking check, never in the past). The MCP tools call the same internal services as
-the REST API (no parallel code path), so booking side effects — calendar events,
-confirmation emails, webhooks, reminders — fire identically.
+**Native MCP server.** Calnode's built-in Model Context Protocol server gives clients
+read and write access to scheduling and workspace management.
+
+- **Event types and links.** Discover public booking links with `list_event_types`, or
+  use `list_managed_event_types` and `get_managed_event_type` to see the event types you
+  can manage. Create, edit, duplicate, archive, transfer, and delete event types. Set
+  the URL slug and visibility, configure hosts and intake questions, and get the
+  shareable `booking_url` for active public and unlisted event types.
+- **Availability.** Check bookable slots with `get_available_slots`. View and change
+  your recurring hours, add custom hours, or block dates and date ranges. Use
+  `get_my_profile` to check which timezone applies to your schedule.
+- **Members and teams.** Owners and admins can list members, invite new ones, resend
+  and revoke invitations, and manage teams and their memberships.
+- **Bookings.** Search, read, create, reschedule, and cancel bookings. Read intake
+  answers for bookings you primarily host and access meeting notes and transcripts
+  where permitted. Owners and admins can reassign hosts and use `skip_availability`
+  to book outside normal hours. The past and overlapping bookings are still blocked.
+
+MCP tools reuse the REST handlers and scheduling services, including their calendar,
+email, webhook, and reminder side effects.
 
 Two transports:
 - **stdio** for local agents — run `calnode mcp` (logs to stderr, JSON-RPC on stdout).
@@ -158,11 +169,15 @@ default, with the standard calendar always there as the fallback.
 server must be on HTTPS. *Local stdio alternative (any plan):* point an MCP client at
 the `calnode mcp` subcommand via its config file — no OAuth, runs against the local DB.
 
-**Permissions.** MCP tools are **role-scoped**, mirroring the rest of the app: an
-**owner/admin** acts across the whole workspace, a **member** sees and manages only
-bookings they host. (The stdio subcommand is the local operator → full access.) Booking
-*creation* and availability are the public booking surface, open to all. Roles are fixed
-(owner / admin / member); configurable RBAC is intentionally out of the lean core.
+**Permissions.** MCP uses the connected user's Calnode role. Members can edit their
+own event types and availability, read event types they host, and access their hosted
+bookings. Owners and admins can also manage workspace event types, bookings, members,
+and teams. Availability management applies to the signed-in user's schedule. For
+management tools over stdio, Calnode uses the workspace owner's identity.
+
+OAuth connections created before the management tools were added can continue using
+the original booking tools. Reconnect once and approve the updated permissions to
+use the management tools. API keys use their owner's current permissions.
 
 ---
 
@@ -212,7 +227,7 @@ domains, Resend email, Google & Microsoft OAuth, Litestream backups, troubleshoo
 - HTML branded email (logo, banner, business name, size/opacity) with add-to-calendar links
 - Per-event-type **calendar invite sender**: the host's calendar, Calnode from your workspace address, or no one (your own system sends it)
 - REST API (88 endpoints) + API keys; **HMAC webhooks** with per-webhook payloads + delivery log
-- **Native MCP server** (10 tools incl. meeting notes + transcript; stdio via `calnode mcp` + Streamable HTTP at `/mcp`)
+- **Native MCP server** for scheduling and workspace management (stdio via `calnode mcp` and Streamable HTTP at `/mcp`)
 - **Conversational booking** ("Book by chat" on the booking page + embed widget; BYO-LLM, off by default)
 - **Paid bookings** — Stripe Checkout (pay-then-book: the slot is held, confirmed on the payment webhook, auto-refunded on cancel)
 - **Zoom** — per-host OAuth; a Zoom-located booking mints a meeting under the assigned host's account

@@ -144,21 +144,22 @@ func (h *Handler) ListQuestionsAdmin(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+type createEventTypeQuestionRequest struct {
+	Label              string   `json:"label"`
+	Type               string   `json:"type" jsonschema:"text, select, checkbox, or phone"`
+	Options            []string `json:"options,omitempty" jsonschema:"allowed values, required for select questions"`
+	Required           bool     `json:"required,omitempty"`
+	Position           *int     `json:"position,omitempty" jsonschema:"form order; defaults to the next position"`
+	DefaultCountryCode string   `json:"default_country_code,omitempty" jsonschema:"calling code such as +48 for a phone question"`
+}
+
 // CreateQuestion handles POST /v1/event-types/{slug}/questions (admin).
 func (h *Handler) CreateQuestion(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	slug := r.PathValue("slug")
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
-	var req struct {
-		Label    string   `json:"label"`
-		Type     string   `json:"type"`
-		Options  []string `json:"options"`
-		Required bool     `json:"required"`
-		Position *int     `json:"position"`
-		// DefaultCountryCode applies to type 'phone' only (#260).
-		DefaultCountryCode string `json:"default_country_code"`
-	}
+	var req createEventTypeQuestionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
@@ -249,6 +250,15 @@ func (h *Handler) CreateQuestion(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusCreated, q)
 }
 
+type patchEventTypeQuestionRequest struct {
+	Label              *string   `json:"label,omitempty"`
+	Type               *string   `json:"type,omitempty" jsonschema:"text, select, checkbox, or phone"`
+	Options            *[]string `json:"options,omitempty" jsonschema:"allowed values for a select question"`
+	Required           *bool     `json:"required,omitempty"`
+	Position           *int      `json:"position,omitempty"`
+	DefaultCountryCode *string   `json:"default_country_code,omitempty" jsonschema:"calling code such as +48 for a phone question; use an empty string to clear it"`
+}
+
 // UpdateQuestion handles PATCH /v1/event-types/{slug}/questions/{id} (admin).
 func (h *Handler) UpdateQuestion(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
@@ -256,15 +266,7 @@ func (h *Handler) UpdateQuestion(w http.ResponseWriter, r *http.Request) {
 	qID := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
-	var req struct {
-		Label    *string  `json:"label"`
-		Type     *string  `json:"type"`
-		Options  []string `json:"options"`
-		Required *bool    `json:"required"`
-		Position *int     `json:"position"`
-		// DefaultCountryCode: nil = unchanged, "" = clear. Phone questions only (#260).
-		DefaultCountryCode *string `json:"default_country_code"`
-	}
+	var req patchEventTypeQuestionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
@@ -316,7 +318,7 @@ func (h *Handler) UpdateQuestion(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Options != nil {
-		current.Options = req.Options
+		current.Options = *req.Options
 	}
 	if current.Type == "select" && len(current.Options) == 0 {
 		h.writeError(w, http.StatusBadRequest, "options is required for type 'select'")

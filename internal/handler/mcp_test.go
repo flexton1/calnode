@@ -111,13 +111,18 @@ func TestMCP_readTools_registeredAndBehave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	have := map[string]bool{}
+	have := map[string]*mcp.Tool{}
 	for _, tool := range lt.Tools {
-		have[tool.Name] = true
+		have[tool.Name] = tool
 	}
-	for _, want := range []string{"list_event_types", "get_event_type", "get_available_slots", "get_booking", "list_bookings"} {
-		if !have[want] {
-			t.Errorf("tool %q not registered (have %v)", want, have)
+	for _, want := range []string{
+		"list_event_types", "get_event_type", "get_available_slots", "get_booking", "list_bookings",
+		"list_managed_event_types", "get_managed_event_type", "list_availability_rules", "list_availability_overrides",
+		"get_booking_answers", "get_my_profile", "list_members", "list_invites", "list_teams", "get_team",
+	} {
+		tool := have[want]
+		if tool == nil || tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("tool %q not advertised as read-only", want)
 		}
 	}
 

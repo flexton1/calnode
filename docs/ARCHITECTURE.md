@@ -1120,7 +1120,7 @@ Each account can set `booking_accent` in its profile. The default preserves the 
 
 A Model Context Protocol server is compiled into the binary on the official Go SDK
 (`github.com/modelcontextprotocol/go-sdk`). `Handler.MCPServer()`
-(`internal/handler/mcp.go`) builds one server instance exposing ten typed tools
+(`internal/handler/mcp.go`) builds one server instance exposing typed tools
 (schema generated from Go structs): `list_event_types`, `get_event_type`,
 `get_available_slots`, `create_booking`, `get_booking`, `reschedule_booking`,
 `cancel_booking`, `list_bookings`, `get_meeting_notes`, `get_transcript`. `list_bookings` filters (`status`, `date_from`,
@@ -1130,7 +1130,9 @@ A Model Context Protocol server is compiled into the binary on the official Go S
 `get_event_type` returns an event type's intake
 **questions** (required flags + options) + hosts so an agent can supply valid answers
 to `create_booking` — without it the booking tools are subtly unreliable for event
-types that have required questions.
+types that have required questions. Both public discovery tools return `booking_url`
+using the public booking base URL. The public list includes active public types,
+and the direct lookup also accepts active unlisted types by slug.
 
 - **Two transports, one server:**
   - **stdio** — the `calnode mcp` subcommand (`cmd/calnode/mcp.go`) boots the full
@@ -1138,8 +1140,8 @@ types that have required questions.
     out so both paths share it) and runs over `mcp.StdioTransport`. Logs go to
     **stderr** — stdout is the JSON-RPC stream.
   - **Streamable HTTP** — mounted at `POST /mcp` in `server.New` via
-    `mcp.NewStreamableHTTPHandler`, wrapped in `RequireAuth` (API-key path is the
-    intended caller; the session path stays same-origin-guarded). No SSE.
+    the stateless `mcp.NewStreamableHTTPHandler` behind OAuth bearer or API-key
+    authentication.
 - **No parallel code path.** Tools call the same internal services as the REST
   handlers. The shared cores: `computeSlots` (slot generation, also behind `GetSlots`),
   `validateAnswersCore` (intake-answer validation, behind `validateAnswers`),
@@ -1147,12 +1149,12 @@ types that have required questions.
   `dispatchBookingConfirmation` / `rescheduleSideEffects` / `cancelSideEffects`. So an
   MCP booking fires calendar events, emails, webhooks, and reminders identically to a
   web booking.
-- **Scope:** the management tools are **role-scoped** to mirror the REST model —
+- **Scope** follows the REST permission model.
   `MCPCallerMiddleware` (after `RequireBearerToken`) binds the user+role to the request
   context, and the tools branch on it: members see/act on only bookings they host
   (`ListByHost`, host-scoped `Cancel`), admins/owner get the whole workspace
-  (`ListAll`/`CancelByID`). The stdio transport has no bound caller → full access (local
-  operator). `list_event_types`/`get_available_slots`/`create_booking` are the public
+  (`ListAll`/`CancelByID`). Management tools over stdio use the workspace owner's
+  identity. `list_event_types`/`get_available_slots`/`create_booking` are the public
   booking surface: gated by `is_active` and by event-type visibility (`public` and
   `unlisted` bookable, `private` never), and unscoped apart from `skip_availability`
   below. Tools translate between the slug they expose as
@@ -1246,6 +1248,11 @@ types that have required questions.
   - Tokens are opaque, **SHA-256-hashed** in `oauth_access_tokens` (migration 00033);
     `VerifyMCPBearer` accepts either an OAuth access token or a `cno_` API key, so
     scripted callers keep working. The worker purges expired `oauth_auth_codes`.
+  - Migration 00081 records whether the user approved the current management
+    permissions. The authorization code carries this grant into the access token,
+    and token refresh preserves it. Older OAuth connections retain access to the
+    original tools and gain management access when the user reconnects and approves
+    the current consent. API keys follow the user's workspace role.
   - The slick Connect UX needs the server on **HTTPS** with valid metadata (deployed
     instance); `http://localhost` works for stdio/manual testing but not the remote
     connector UI.
@@ -1260,17 +1267,14 @@ types that have required questions.
     is unavailable outside a secure context and a self-hosted instance on plain http is
     exactly that case.
 
-**MCP surface — design decision (2026-06-22).** The MCP intentionally exposes only the
-**booking lifecycle** (discover → slots → book → view/list/reschedule/cancel), not
-Calnode's full ~88-endpoint surface. Event-type CRUD, availability rules/overrides,
-members/teams, calendar connections, webhooks, branding/email/tracking settings, and
-key/connection management are **deliberately not exposed**. Rationale: every tool we
-open is additional attack surface and agent-confusion surface, and must be kept
-role-safe across transports — so we don't open capabilities just because we can. We
-will **revisit and reassess in the near future once there's evidence of demand**; the
-likely first expansion (per the PRD's AI roadmap) is **availability** (read +
-natural-language set), then event-type creation. When we do expand, prefer narrow,
-purpose-built tools over a generic "call any endpoint" tool.
+**Workspace management.** The event type tools manage configuration, hosts, and
+intake questions and return shareable booking URLs according to visibility and
+activity. Availability tools manage the caller's weekly rules and date overrides.
+Member and team tools handle the roster, invitations, team settings, and memberships
+for owners and admins. Booking management adds primary-host reassignment for owners
+and admins and intake answer reads for the primary host. Each tool invokes a specific
+REST handler in process through `callMCPManagement`, supplying the authenticated
+caller so both surfaces use the same checks and side effects.
 
 **Roles & permissions — design decision (2026-06-22).** Roles are **fixed**
 (owner / admin / member) with hard-coded capabilities, enforced identically across the

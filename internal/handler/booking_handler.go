@@ -28,13 +28,13 @@ import (
 	"github.com/calnode/calnode/internal/zoom"
 )
 
-// errInvalidBookerEmail is returned by normalizeBookerEmail for an address net/mail
+// errInvalidSchedulingEmail is returned by normalizeSchedulingEmail for an address net/mail
 // cannot parse. Callers map it to their own protocol (400 on the REST path, a short
 // retry hint for the assistant).
-var errInvalidBookerEmail = errors.New("email must be a valid email address")
+var errInvalidSchedulingEmail = errors.New("email must be a valid email address")
 
-// normalizeBookerEmail validates a booker-supplied address and returns the bare address
-// to store. Every booking path ends with that value in an outbound message's To: header,
+// normalizeSchedulingEmail validates a booking or invitation address and returns the bare
+// address to store. These paths use it in an outbound message's To: header,
 // so it must be something a header can hold: an unparsed address is the one raw input the
 // mailer used to pass through verbatim, and a CR/LF inside it would end the To: line.
 //
@@ -45,10 +45,10 @@ var errInvalidBookerEmail = errors.New("email must be a valid email address")
 //
 // mail.ParseAddress is the whole rule. No length or domain heuristics: they reject valid
 // addresses, and the property that matters here is parseability, not plausibility.
-func normalizeBookerEmail(raw string) (string, error) {
+func normalizeSchedulingEmail(raw string) (string, error) {
 	a, err := mail.ParseAddress(strings.TrimSpace(raw))
 	if err != nil {
-		return "", errInvalidBookerEmail
+		return "", errInvalidSchedulingEmail
 	}
 	return a.Address, nil
 }
@@ -634,7 +634,7 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 	// extraction from booker chat, or an MCP client's tool arguments — so it is checked
 	// here, once, rather than in each of them. (The REST handler does not come through
 	// this core; it normalises at its own intake, before its throttle reads the value.)
-	email, err := normalizeBookerEmail(organizer.Email)
+	email, err := normalizeSchedulingEmail(organizer.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -984,7 +984,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	// Normalise before anything reads req.Email — the hourly throttle, the Stripe
 	// Checkout session, the attendee row and the confirmation email all take it from
 	// here, and they must all see the same bare address.
-	email, err := normalizeBookerEmail(req.Email)
+	email, err := normalizeSchedulingEmail(req.Email)
 	if err != nil {
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return

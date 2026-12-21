@@ -134,8 +134,13 @@ func (h *Handler) ListEventTypeHosts(w http.ResponseWriter, r *http.Request) {
 // SetEventTypeHosts handles PUT /v1/event-types/{slug}/hosts — replaces the
 // entire host list. Body: {"hosts":[{"user_id","role","priority"}]}.
 func (h *Handler) SetEventTypeHosts(w http.ResponseWriter, r *http.Request) {
+	h.setEventTypeHosts(w, r, false)
+}
+
+func (h *Handler) setEventTypeHosts(w http.ResponseWriter, r *http.Request, requireCompatibleRouting bool) {
 	user, _ := userFromContext(r.Context())
-	etID, ownerID := h.eventTypeForEditor(w, r, r.PathValue("slug"), user)
+	slug := r.PathValue("slug")
+	etID, _ := h.eventTypeForEditor(w, r, slug, user)
 	if etID == "" {
 		return
 	}
@@ -157,11 +162,9 @@ func (h *Handler) SetEventTypeHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate roles and that there's at least one host who can actually take a
-	// booking (a required or rotation host), so the event type is never bookable
-	// with nobody to attend.
+	// At least one host must have a role that can accept bookings.
 	seen := map[string]bool{}
-	hasAttendee := false
+	var hasRequired, hasRotation bool
 	for _, hh := range req.Hosts {
 		if hh.UserID == "" {
 			h.writeError(w, http.StatusBadRequest, "each host needs a user_id")
@@ -173,15 +176,17 @@ func (h *Handler) SetEventTypeHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[hh.UserID] = true
 		switch hh.Role {
-		case "required", "rotation":
-			hasAttendee = true
+		case "required":
+			hasRequired = true
+		case "rotation":
+			hasRotation = true
 		case "optional":
 		default:
 			h.writeError(w, http.StatusBadRequest, "host role must be 'required', 'rotation', or 'optional'")
 			return
 		}
 	}
-	if !hasAttendee {
+	if !hasRequired && !hasRotation {
 		h.writeError(w, http.StatusBadRequest, "at least one host must be required or in the rotation")
 		return
 	}
@@ -193,6 +198,29 @@ func (h *Handler) SetEventTypeHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
+
+	var ownerID, routingMode string
+	err = tx.QueryRowContext(r.Context(), `SELECT user_id, routing_mode FROM event_types WHERE id = ? AND slug = ?`, etID, slug).
+		Scan(&ownerID, &routingMode)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !canManageEventType(user, ownerID)) {
+		h.writeError(w, http.StatusNotFound, "event type not found")
+		return
+	}
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "set hosts: recheck event type", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if requireCompatibleRouting {
+		switch {
+		case routingMode == "round_robin" && !hasRotation:
+			h.writeError(w, http.StatusBadRequest, "round-robin routing needs at least one rotation host")
+			return
+		case routingMode != "round_robin" && !hasRequired:
+			h.writeError(w, http.StatusBadRequest, "fixed and collective routing need at least one required host")
+			return
+		}
+	}
 
 	// Every host must be an existing, active member.
 	for _, hh := range req.Hosts {

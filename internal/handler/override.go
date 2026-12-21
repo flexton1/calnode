@@ -32,7 +32,8 @@ func validOverrideReason(r string) bool {
 //	  "start_time": "HH:MM", "end_time": "HH:MM" }
 //
 // start_time/end_time are required when is_available=true.
-// Only one override per (user, date) is allowed; returns 409 if one already exists.
+// Blocking a date replaces its overrides. Multiple custom-hour blocks may exist on
+// an unblocked date, with exact duplicates rejected.
 func (h *Handler) CreateAvailabilityOverride(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
@@ -82,22 +83,6 @@ func (h *Handler) CreateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 		}
 		if *req.StartTime >= *req.EndTime {
 			h.writeError(w, http.StatusBadRequest, "start_time must be before end_time")
-			return
-		}
-		// A blocked date stays blocked until the block is removed: custom hours on a
-		// blocked date would silently do nothing (blocking wins at resolve time), so
-		// refuse with a message that says what to do instead.
-		var blockReason string
-		err := h.db.QueryRowContext(r.Context(),
-			`SELECT reason FROM availability_overrides WHERE user_id = ? AND date = ? AND is_available = 0`,
-			user.ID, req.Date).Scan(&blockReason)
-		if err != nil && err != sql.ErrNoRows {
-			h.logger.ErrorContext(r.Context(), "override custom: check block", "error", err)
-			h.writeError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if err == nil {
-			h.writeError(w, http.StatusConflict, "date is blocked ("+blockReason+"); remove the block first")
 			return
 		}
 	} else {
@@ -207,8 +192,30 @@ func (h *Handler) CreateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 
 	// Single custom-hours block. Several blocks may share the date (#95); only an
 	// exact duplicate is rejected.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "override custom: begin transaction", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// Blocked dates take priority over custom hours. Check the block and insert
+	// together so a concurrent date block cannot leave an ineffective custom row.
+	var blockReason string
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT reason FROM availability_overrides WHERE user_id = ? AND date = ? AND is_available = 0`,
+		user.ID, req.Date).Scan(&blockReason)
+	if err == nil {
+		h.writeError(w, http.StatusConflict, "date is blocked ("+blockReason+"); remove the block first")
+		return
+	}
+	if err != sql.ErrNoRows {
+		h.logger.ErrorContext(r.Context(), "override custom: check block", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	id := uid.New()
-	if _, err := h.db.ExecContext(r.Context(), `
+	if _, err := tx.ExecContext(r.Context(), `
 		INSERT INTO availability_overrides (id, user_id, date, is_available, reason, start_time, end_time)
 		VALUES (?, ?, ?, 1, 'custom_hours', ?, ?)`,
 		id, user.ID, req.Date, req.StartTime, req.EndTime); err != nil {
@@ -217,6 +224,11 @@ func (h *Handler) CreateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		h.logger.ErrorContext(r.Context(), "create availability override", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "override custom: commit", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -291,13 +303,20 @@ func (h *Handler) UpdateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "update availability override: begin transaction", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
 	var current availOverrideJSON
 	var isAvail int
 	var startT, endT string
-	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id, date, is_available, COALESCE(reason,'day_off'), COALESCE(start_time,''), COALESCE(end_time,'')
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT id, date, is_available, COALESCE(reason,'day_off'), COALESCE(start_time,''), COALESCE(end_time,''), group_id
 		 FROM availability_overrides WHERE id = ? AND user_id = ?`, id, user.ID).
-		Scan(&current.ID, &current.Date, &isAvail, &current.Reason, &startT, &endT)
+		Scan(&current.ID, &current.Date, &isAvail, &current.Reason, &startT, &endT, &current.GroupID)
 	if err == sql.ErrNoRows {
 		h.writeError(w, http.StatusNotFound, "override not found")
 		return
@@ -313,6 +332,7 @@ func (h *Handler) UpdateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 		current.EndTime = &endT
 	}
 
+	originalReason := current.Reason
 	if req.Reason != nil {
 		if !validOverrideReason(*req.Reason) {
 			h.writeError(w, http.StatusBadRequest, "reason must be 'day_off', 'out_of_office', or 'custom_hours'")
@@ -328,6 +348,10 @@ func (h *Handler) UpdateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	current.IsAvailable = current.Reason == "custom_hours"
+	if current.IsAvailable || current.Reason != originalReason {
+		// A span groups blocked days with a shared reason. A changed day is independent.
+		current.GroupID = nil
+	}
 
 	if req.StartTime != nil {
 		if !validHHMM(*req.StartTime) {
@@ -365,7 +389,7 @@ func (h *Handler) UpdateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 	// Flipping to blocked clears sibling custom blocks on the date: a date is either
 	// blocked or custom, never both (same rule as create).
 	if !current.IsAvailable {
-		if _, err := h.db.ExecContext(r.Context(),
+		if _, err := tx.ExecContext(r.Context(),
 			`DELETE FROM availability_overrides WHERE user_id = ? AND date = ? AND id != ? AND is_available = 1`,
 			user.ID, current.Date, id); err != nil {
 			h.logger.ErrorContext(r.Context(), "update availability override: clear customs", "error", err)
@@ -373,14 +397,19 @@ func (h *Handler) UpdateAvailabilityOverride(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if _, err := h.db.ExecContext(r.Context(),
-		`UPDATE availability_overrides SET is_available=?, reason=?, start_time=?, end_time=? WHERE id=? AND user_id=?`,
-		isAvailInt, current.Reason, current.StartTime, current.EndTime, id, user.ID); err != nil {
+	if _, err := tx.ExecContext(r.Context(),
+		`UPDATE availability_overrides SET is_available=?, reason=?, start_time=?, end_time=?, group_id=? WHERE id=? AND user_id=?`,
+		isAvailInt, current.Reason, current.StartTime, current.EndTime, current.GroupID, id, user.ID); err != nil {
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "those exact hours already exist for this date")
 			return
 		}
 		h.logger.ErrorContext(r.Context(), "update availability override", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "update availability override: commit", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}

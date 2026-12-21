@@ -284,35 +284,37 @@ func (h *Handler) loadReminders(ctx context.Context, etID string, et *eventTypeJ
 // validReminderHours is the allowed set of hours_before values.
 var validReminderHours = map[int]bool{1: true, 2: true, 4: true, 8: true, 12: true, 24: true, 48: true, 72: true, 168: true}
 
+type createEventTypeRequest struct {
+	Slug                string  `json:"slug" jsonschema:"URL slug such as intro-call; normalized to lowercase letters and digits joined by hyphens"`
+	Name                string  `json:"name"`
+	DisplayOrder        int     `json:"display_order,omitempty"`
+	Description         *string `json:"description,omitempty"`
+	DurationMinutes     int     `json:"duration_minutes"`
+	SlotIntervalMinutes *int    `json:"slot_interval_minutes,omitempty" jsonschema:"minutes between slot starts; defaults to the duration"`
+	LocationType        *string `json:"location_type,omitempty"`
+	LocationValue       *string `json:"location_value,omitempty"`
+	RoutingMode         *string `json:"routing_mode,omitempty" jsonschema:"fixed, round_robin, or collective"`
+	BufferBeforeMinutes *int    `json:"buffer_before_minutes,omitempty"`
+	BufferAfterMinutes  *int    `json:"buffer_after_minutes,omitempty"`
+	MinNoticeMinutes    *int    `json:"min_notice_minutes,omitempty"`
+	MaxFutureDays       *int    `json:"max_future_days,omitempty" jsonschema:"maximum days ahead, or 0 for unlimited"`
+	MaxActiveBookings   *int    `json:"max_active_bookings,omitempty" jsonschema:"per attendee email, or 0 for unlimited"`
+	AllowPhoneCall      *bool   `json:"allow_phone_call,omitempty"`
+	ShowTakenSlots      *bool   `json:"show_taken_slots,omitempty"`
+	AnswersInHostEmail  *bool   `json:"answers_in_host_email,omitempty"`
+	ShowNextAvailable   *bool   `json:"show_next_available,omitempty"`
+	InviteDelivery      *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
+	Visibility          *string `json:"visibility,omitempty" jsonschema:"public (default), unlisted, or private"`
+	RedirectURL         *string `json:"redirect_url,omitempty" jsonschema:"optional HTTPS destination after confirmation"`
+	RedirectWithID      *bool   `json:"redirect_with_booking_id,omitempty"`
+}
+
 // CreateEventType handles POST /v1/event-types.
 func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
-	var req struct {
-		Slug                string  `json:"slug"`
-		Name                string  `json:"name"`
-		DisplayOrder        int     `json:"display_order"`
-		Description         *string `json:"description"`
-		DurationMinutes     int     `json:"duration_minutes"`
-		SlotIntervalMinutes *int    `json:"slot_interval_minutes"`
-		LocationType        *string `json:"location_type"`
-		LocationValue       *string `json:"location_value"`
-		RoutingMode         *string `json:"routing_mode"`
-		BufferBeforeMinutes *int    `json:"buffer_before_minutes"`
-		BufferAfterMinutes  *int    `json:"buffer_after_minutes"`
-		MinNoticeMinutes    *int    `json:"min_notice_minutes"`
-		MaxFutureDays       *int    `json:"max_future_days"`
-		MaxActiveBookings   *int    `json:"max_active_bookings"`
-		AllowPhoneCall      *bool   `json:"allow_phone_call"`
-		ShowTakenSlots      *bool   `json:"show_taken_slots"`
-		AnswersInHostEmail  *bool   `json:"answers_in_host_email"`
-		ShowNextAvailable   *bool   `json:"show_next_available"`
-		InviteDelivery      *string `json:"invite_delivery"`
-		Visibility          *string `json:"visibility"`
-		RedirectURL         *string `json:"redirect_url"`
-		RedirectWithID      *bool   `json:"redirect_with_booking_id"`
-	}
+	var req createEventTypeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
@@ -552,51 +554,53 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, et)
 }
 
+type patchEventTypeRequest struct {
+	Slug                *string `json:"slug,omitempty" jsonschema:"new URL slug; may only be changed before the first booking"`
+	Name                *string `json:"name,omitempty"`
+	DisplayOrder        *int    `json:"display_order,omitempty"`
+	Description         *string `json:"description,omitempty"`
+	DurationMinutes     *int    `json:"duration_minutes,omitempty"`
+	SlotIntervalMinutes *int    `json:"slot_interval_minutes,omitempty"`
+	LocationType        *string `json:"location_type,omitempty"`
+	LocationValue       *string `json:"location_value,omitempty"`
+	RoutingMode         *string `json:"routing_mode,omitempty" jsonschema:"fixed, round_robin, or collective"`
+	RRStrategy          *string `json:"rr_strategy,omitempty" jsonschema:"even, soonest, or priority"`
+	BufferBeforeMinutes *int    `json:"buffer_before_minutes,omitempty"`
+	BufferAfterMinutes  *int    `json:"buffer_after_minutes,omitempty"`
+	MinNoticeMinutes    *int    `json:"min_notice_minutes,omitempty"`
+	MaxFutureDays       *int    `json:"max_future_days,omitempty" jsonschema:"maximum days ahead, or 0 for unlimited"`
+	MaxActiveBookings   *int    `json:"max_active_bookings,omitempty" jsonschema:"per attendee email, or 0 for unlimited"`
+	IsActive            *bool   `json:"is_active,omitempty"`
+	Visibility          *string `json:"visibility,omitempty" jsonschema:"public, unlisted, or private"`
+	AllowPhoneCall      *bool   `json:"allow_phone_call,omitempty"`
+	ShowTakenSlots      *bool   `json:"show_taken_slots,omitempty"`
+	AnswersInHostEmail  *bool   `json:"answers_in_host_email,omitempty"`
+	ShowNextAvailable   *bool   `json:"show_next_available,omitempty"`
+	InviteDelivery      *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
+	RedirectURL         *string `json:"redirect_url,omitempty" jsonschema:"HTTPS destination after confirmation; use an empty string to clear it"`
+	RedirectWithID      *bool   `json:"redirect_with_booking_id,omitempty"`
+	Archived            *bool   `json:"archived,omitempty"`
+	MsgConfirmation     *string `json:"msg_confirmation,omitempty"`
+	MsgCancellation     *string `json:"msg_cancellation,omitempty"`
+	MsgReschedule       *string `json:"msg_reschedule,omitempty"`
+	MsgReminder         *string `json:"msg_reminder,omitempty"`
+	MsgGreeting         *string `json:"msg_greeting,omitempty"`
+	SubjConfirmation    *string `json:"subj_confirmation,omitempty"`
+	SubjCancellation    *string `json:"subj_cancellation,omitempty"`
+	SubjReschedule      *string `json:"subj_reschedule,omitempty"`
+	SubjReminder        *string `json:"subj_reminder,omitempty"`
+	PriceCents          *int    `json:"price_cents,omitempty" jsonschema:"price in cents, or 0 for free"`
+	Currency            *string `json:"currency,omitempty" jsonschema:"lowercase ISO 4217 currency code such as usd"`
+	Reminders           *[]int  `json:"reminders,omitempty" jsonschema:"reminder lead times in hours, or an empty list to clear all reminders"`
+}
+
 // PatchEventType handles PATCH /v1/event-types/{slug}.
 func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	slug := r.PathValue("slug")
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
-	var req struct {
-		Slug                *string `json:"slug"`
-		Name                *string `json:"name"`
-		DisplayOrder        *int    `json:"display_order"`
-		Description         *string `json:"description"`
-		DurationMinutes     *int    `json:"duration_minutes"`
-		SlotIntervalMinutes *int    `json:"slot_interval_minutes"`
-		LocationType        *string `json:"location_type"`
-		LocationValue       *string `json:"location_value"`
-		RoutingMode         *string `json:"routing_mode"`
-		RRStrategy          *string `json:"rr_strategy"`
-		BufferBeforeMinutes *int    `json:"buffer_before_minutes"`
-		BufferAfterMinutes  *int    `json:"buffer_after_minutes"`
-		MinNoticeMinutes    *int    `json:"min_notice_minutes"`
-		MaxFutureDays       *int    `json:"max_future_days"`
-		MaxActiveBookings   *int    `json:"max_active_bookings"`
-		IsActive            *bool   `json:"is_active"`
-		Visibility          *string `json:"visibility"`
-		AllowPhoneCall      *bool   `json:"allow_phone_call"`
-		ShowTakenSlots      *bool   `json:"show_taken_slots"`
-		AnswersInHostEmail  *bool   `json:"answers_in_host_email"`
-		ShowNextAvailable   *bool   `json:"show_next_available"`
-		InviteDelivery      *string `json:"invite_delivery"`
-		RedirectURL         *string `json:"redirect_url"` // "" clears it
-		RedirectWithID      *bool   `json:"redirect_with_booking_id"`
-		Archived            *bool   `json:"archived"`
-		MsgConfirmation     *string `json:"msg_confirmation"`
-		MsgCancellation     *string `json:"msg_cancellation"`
-		MsgReschedule       *string `json:"msg_reschedule"`
-		MsgReminder         *string `json:"msg_reminder"`
-		MsgGreeting         *string `json:"msg_greeting"`
-		SubjConfirmation    *string `json:"subj_confirmation"`
-		SubjCancellation    *string `json:"subj_cancellation"`
-		SubjReschedule      *string `json:"subj_reschedule"`
-		SubjReminder        *string `json:"subj_reminder"`
-		PriceCents          *int    `json:"price_cents"`
-		Currency            *string `json:"currency"`
-		Reminders           []int   `json:"reminders"` // nil = don't touch; [] = clear all
-	}
+	var req patchEventTypeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
@@ -604,15 +608,21 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 
 	// Validate reminders list before touching the DB.
 	if req.Reminders != nil {
-		for _, hb := range req.Reminders {
+		if len(*req.Reminders) > 5 {
+			h.writeError(w, http.StatusBadRequest, "at most 5 reminders per event type")
+			return
+		}
+		seen := make(map[int]bool, len(*req.Reminders))
+		for _, hb := range *req.Reminders {
 			if !validReminderHours[hb] {
 				h.writeError(w, http.StatusBadRequest, "reminder hours_before must be one of: 1, 2, 4, 8, 12, 24, 48, 72, 168")
 				return
 			}
-		}
-		if len(req.Reminders) > 5 {
-			h.writeError(w, http.StatusBadRequest, "at most 5 reminders per event type")
-			return
+			if seen[hb] {
+				h.writeError(w, http.StatusBadRequest, "reminder lead times must be unique")
+				return
+			}
+			seen[hb] = true
 		}
 	}
 
@@ -716,7 +726,8 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		set("currency", cur)
 	}
-	if req.IsActive != nil {
+	archiving := req.Archived != nil && *req.Archived
+	if req.IsActive != nil && !archiving {
 		v := 0
 		if *req.IsActive {
 			v = 1
@@ -764,7 +775,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		newInviteDelivery = mode
 	}
 	if req.Archived != nil {
-		if *req.Archived {
+		if archiving {
 			// strftime literal (no bound value) — matches the DB's timestamp format;
 			// also force is_active off so the archived type stops taking bookings.
 			setClauses = append(setClauses, "archived_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')")
@@ -912,6 +923,41 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Keep the rename check and all settings writes together, including a
+	// reminder change made in the same request.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "patch event type: begin", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	// Recheck the event inside the write transaction. A concurrent archive,
+	// rename, or transfer may have committed while location validation ran.
+	var liveOwnerID string
+	var currentlyArchived bool
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT user_id, archived_at IS NOT NULL FROM event_types WHERE id = ? AND slug = ?`, etID, slug).
+		Scan(&liveOwnerID, &currentlyArchived)
+	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, liveOwnerID)) {
+		h.writeError(w, http.StatusNotFound, "event type not found")
+		return
+	}
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "patch event type: recheck", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if liveOwnerID != ownerID {
+		h.writeError(w, http.StatusConflict, "event type ownership changed; reload before editing")
+		return
+	}
+	if currentlyArchived && req.IsActive != nil && *req.IsActive && req.Archived == nil {
+		h.writeError(w, http.StatusConflict, "restore the archived event type before activating it")
+		return
+	}
+
 	// The slug is the public booking URL, so renaming one that is already in circulation
 	// breaks every link to it: an invitation in somebody's inbox, a page embedding the
 	// widget, a QR code on a card. It is allowed only while the event type has no
@@ -922,7 +968,6 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	// books, but a booking is the first evidence the URL actually reached someone, and it
 	// is the check we can make honestly. Cancelled ones count - the manage link in that
 	// booker's confirmation email still resolves through the slug.
-	effectiveSlug := slug
 	if req.Slug != nil {
 		newSlug := slugify(*req.Slug)
 		if newSlug == "" {
@@ -932,7 +977,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		if newSlug != slug {
 			var bookings int
-			if err := h.db.QueryRowContext(r.Context(),
+			if err := tx.QueryRowContext(r.Context(),
 				`SELECT COUNT(*) FROM bookings WHERE event_type_id = ?`, etID).Scan(&bookings); err != nil {
 				h.logger.ErrorContext(r.Context(), "patch event type: count bookings", "error", err)
 				h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -945,14 +990,12 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			set("slug", newSlug)
-			effectiveSlug = newSlug
 		}
 	}
 
-	// Apply the event_types UPDATE if there are scalar fields to change.
 	if len(setClauses) > 0 {
 		args = append(args, etID)
-		res, err := h.db.ExecContext(r.Context(),
+		res, err := tx.ExecContext(r.Context(),
 			"UPDATE event_types SET "+strings.Join(setClauses, ", ")+" WHERE id = ?", // #nosec G202 -- setClauses is built by set()/the literal col list above; every column name is a hardcoded string, every value is bound via args...
 			args...)
 		if err != nil {
@@ -975,24 +1018,29 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Replace the reminders list atomically if the caller sent it.
 	if req.Reminders != nil {
-		if err := h.replaceReminders(r.Context(), etID, req.Reminders); err != nil {
+		if err := replaceEventTypeReminders(r.Context(), tx, etID, *req.Reminders); err != nil {
 			h.logger.ErrorContext(r.Context(), "patch event type: replace reminders", "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "patch event type: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 
-	// effectiveSlug, not slug: a rename above moved the row out from under the name this
-	// request arrived on, and re-reading by that name would 404 a patch that succeeded.
-	row := h.db.QueryRowContext(r.Context(), selectETCols+" WHERE slug = ?", effectiveSlug)
-	et, err := scanEventType(row)
-	if err != nil {
+	// The slug may have changed, so fetch the result by its stable ID.
+	row := h.db.QueryRowContext(r.Context(), "SELECT "+etColumns+", archived_at IS NOT NULL FROM event_types WHERE id = ?", etID)
+	var archived bool
+	et, err := scanEventTypeRow(row, &archived)
+	if err != nil || et == nil {
 		h.logger.ErrorContext(r.Context(), "fetch patched event type", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	et.Archived = archived
 	if err := h.loadReminders(r.Context(), etID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "fetch patched event type: load reminders", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -1012,13 +1060,8 @@ func nullableString(s string) any {
 	return s
 }
 
-// replaceReminders deletes all existing reminder rows for etID and inserts newHours.
-func (h *Handler) replaceReminders(ctx context.Context, etID string, newHours []int) error {
-	tx, err := h.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
+// replaceEventTypeReminders replaces the reminder schedule inside the caller's transaction.
+func replaceEventTypeReminders(ctx context.Context, tx *sql.Tx, etID string, newHours []int) error {
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM event_type_reminders WHERE event_type_id = ?`, etID); err != nil {
 		return err
@@ -1030,7 +1073,7 @@ func (h *Handler) replaceReminders(ctx context.Context, etID string, newHours []
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // DeleteEventType handles DELETE /v1/event-types/{slug}.

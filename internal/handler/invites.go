@@ -20,6 +20,16 @@ import (
 
 const inviteDuration = 7 * 24 * time.Hour
 
+var errInviteEmailInUse = errors.New("a user with this email already exists")
+
+type issuedInviteJSON struct {
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	InviteURL string `json:"invite_url"`
+	ExpiresAt string `json:"expires_at"`
+	EmailSent bool   `json:"email_sent" jsonschema:"whether the mail provider accepted the invitation email; if false, share invite_url manually"`
+}
+
 func hashInviteToken(raw string) string {
 	h := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(h[:])
@@ -40,77 +50,86 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-	if req.Email == "" {
+	if strings.TrimSpace(req.Email) == "" {
 		h.writeError(w, http.StatusBadRequest, "email is required")
 		return
 	}
 
-	// Reject if a user with this email already exists. This is a friendly pre-flight
-	// check only — users.email has a UNIQUE constraint (migration 00001), so a real
-	// duplicate is still rejected at the DB even if this query itself errors.
-	var exists int
-	//nolint:errcheck
-	// #nosec G104
-	h.db.QueryRowContext(r.Context(),
-		`SELECT COUNT(*) FROM users WHERE email = ?`, req.Email).Scan(&exists)
-	if exists > 0 {
-		h.writeError(w, http.StatusConflict, "a user with this email already exists")
+	invite, err := h.issueInvite(r.Context(), admin, req.Email, "")
+	if h.writeIssueInviteError(w, r, err) {
 		return
 	}
 
-	id, inviteURL, expiresAt, err := h.issueInvite(r.Context(), req.Email, admin.Name, admin.ID)
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "invite: issue", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	h.writeJSON(w, http.StatusCreated, map[string]any{
-		"id":         id,
-		"email":      req.Email,
-		"invite_url": inviteURL,
-		"expires_at": expiresAt,
-		"email_sent": h.isEmailEnabled(),
-		"note":       "This link expires in 7 days and is locked to " + req.Email + ". It cannot be used by anyone else.",
-	})
+	h.writeJSON(w, http.StatusCreated, struct {
+		issuedInviteJSON
+		Note string `json:"note"`
+	}{invite, "This link expires in 7 days and is locked to " + invite.Email + ". Share it only with the intended recipient."})
 }
 
-// issueInvite invalidates any unused invite for email, mints a fresh token, emails
-// the link when SMTP is configured, and returns the invite URL + expiry. Shared by
-// CreateInvite and ResendInvite so the two never diverge.
-func (h *Handler) issueInvite(ctx context.Context, email, adminName, adminID string) (id, inviteURL, expiresAt string, err error) {
-	// Only one live link per email — best effort. If this fails, the worst case is
-	// more than one valid invite link existing briefly; not a security issue.
-	//nolint:errcheck
-	// #nosec G104
-	h.db.ExecContext(ctx,
-		`DELETE FROM invite_tokens WHERE email = ? AND used_at IS NULL`, email)
-
+// issueInvite replaces pending links for an address and attempts to email the
+// new link after it is committed. For a resend, previousID supplies the address.
+func (h *Handler) issueInvite(ctx context.Context, admin AuthUser, email, previousID string) (issuedInviteJSON, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", "", "", err
+		return issuedInviteJSON{}, err
 	}
 	token := hex.EncodeToString(raw)
-	id = uid.New()
-	expiresAt = time.Now().UTC().Add(inviteDuration).Format(time.RFC3339)
-	if _, err := h.db.ExecContext(ctx, `
+
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return issuedInviteJSON{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if previousID != "" {
+		if err := tx.QueryRowContext(ctx,
+			`SELECT email FROM invite_tokens WHERE id = ? AND used_at IS NULL`, previousID).Scan(&email); err != nil {
+			return issuedInviteJSON{}, err
+		}
+	}
+	address, err := normalizeSchedulingEmail(email)
+	if err != nil {
+		return issuedInviteJSON{}, err
+	}
+	invite := issuedInviteJSON{
+		ID:        uid.New(),
+		Email:     strings.ToLower(address),
+		InviteURL: h.baseURL + "/admin/invite/" + token,
+		ExpiresAt: time.Now().UTC().Add(inviteDuration).Format(time.RFC3339),
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE email = ?)`, invite.Email).Scan(&exists); err != nil {
+		return issuedInviteJSON{}, err
+	}
+	if exists {
+		return issuedInviteJSON{}, errInviteEmailInUse
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM invite_tokens WHERE (email = ? OR id = ?) AND used_at IS NULL`, invite.Email, previousID); err != nil {
+		return issuedInviteJSON{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO invite_tokens (id, email, token_hash, created_by, expires_at)
 		VALUES (?, ?, ?, ?, ?)`,
-		id, email, hashInviteToken(token), adminID, expiresAt); err != nil {
-		return "", "", "", err
+		invite.ID, invite.Email, hashInviteToken(token), admin.ID, invite.ExpiresAt); err != nil {
+		return issuedInviteJSON{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return issuedInviteJSON{}, err
 	}
 
-	inviteURL = h.baseURL + "/admin/invite/" + token
 	if h.isEmailEnabled() {
-		_ = h.mailer.Send(ctx, mailer.Message{
-			To:      []string{email},
-			Subject: h.operatorLocale(ctx).T("email_invite_subject"),
-			Text: h.operatorLocale(ctx).Tf("email_invite_text", adminName) + "\n\n" + inviteURL + "\n\n" +
-				h.operatorLocale(ctx).T("email_invite_ignore"),
+		locale := h.operatorLocale(ctx)
+		err := h.mailer.Send(ctx, mailer.Message{
+			To:      []string{invite.Email},
+			Subject: locale.T("email_invite_subject"),
+			Text: locale.Tf("email_invite_text", admin.Name) + "\n\n" + invite.InviteURL + "\n\n" +
+				locale.T("email_invite_ignore"),
 		})
+		if err != nil {
+			h.logger.ErrorContext(ctx, "invite: send email", "invite_id", invite.ID, "error", err)
+		}
+		invite.EmailSent = err == nil
 	}
-	return id, inviteURL, expiresAt, nil
+	return invite, nil
 }
 
 // ResendInvite handles POST /v1/invites/{id}/resend — admin re-issues a pending
@@ -123,33 +142,32 @@ func (h *Handler) ResendInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-
-	var email string
-	err := h.db.QueryRowContext(r.Context(),
-		`SELECT email FROM invite_tokens WHERE id = ? AND used_at IS NULL`, id).Scan(&email)
-	if errors.Is(err, sql.ErrNoRows) {
+	if id == "" {
 		h.writeError(w, http.StatusNotFound, "invite not found or already used")
 		return
 	}
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "resend invite: lookup", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
+	invite, err := h.issueInvite(r.Context(), admin, "", id)
+	if h.writeIssueInviteError(w, r, err) {
 		return
 	}
+	h.writeJSON(w, http.StatusOK, invite)
+}
 
-	newID, inviteURL, expiresAt, err := h.issueInvite(r.Context(), email, admin.Name, admin.ID)
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "resend invite: issue", "error", err)
+func (h *Handler) writeIssueInviteError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, sql.ErrNoRows):
+		h.writeError(w, http.StatusNotFound, "invite not found or already used")
+	case errors.Is(err, errInvalidSchedulingEmail):
+		h.writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, errInviteEmailInUse):
+		h.writeError(w, http.StatusConflict, err.Error())
+	default:
+		h.logger.ErrorContext(r.Context(), "invite: issue", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
 	}
-	h.writeJSON(w, http.StatusOK, map[string]any{
-		"id":         newID,
-		"email":      email,
-		"invite_url": inviteURL,
-		"expires_at": expiresAt,
-		"email_sent": h.isEmailEnabled(),
-	})
+	return true
 }
 
 // ListInvites handles GET /v1/invites — returns all pending (unused, non-expired) invites.

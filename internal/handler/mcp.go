@@ -18,43 +18,48 @@ import (
 // MCPServer builds the Model Context Protocol server exposing Calnode's booking
 // operations as typed tools (PRD §11). The same server instance is served over both
 // transports: stdio (the `calnode mcp` subcommand, for local agents) and Streamable
-// HTTP (mounted at POST /mcp behind API-key auth, for remote agents). Tools call the
+// HTTP (mounted at POST /mcp behind bearer authentication, for remote agents). Tools call the
 // same internal services the REST handlers use — no parallel code path.
 func (h *Handler) MCPServer() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "calnode",
-		Title:   "Calnode booking",
+		Title:   "Calnode scheduling",
 		Version: buildinfo.Get().Version,
 	}, nil)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_event_types",
-		Description: "List the bookable event types in this workspace (active and public). Returns each type's slug (use it as event_type_id in other tools), name, duration, and location.",
+		Description: "List active, public event types with their booking links. Returns each type's slug (use it as event_type_id in other tools), name, duration, and location. Use list_managed_event_types for workspace management.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpListEventTypes)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_event_type",
-		Description: "Get full details for one event type by slug: duration, location, hosts, and especially its intake QUESTIONS (which are required, and any allowed options). Call this before create_booking so you can supply the required answers.",
+		Description: "Get booking details and the booking link for an active public or unlisted event type by slug. Includes duration, location, hosts, and intake questions with required flags and allowed options. Call this before create_booking so you can supply the required answers.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpGetEventType)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_available_slots",
 		Description: "List bookable time slots for an event type over a date range, in the given timezone. Returns slot start/end as RFC3339 timestamps. Use a slot's exact start as slot_start in create_booking.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpGetAvailableSlots)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_booking",
 		Description: "Fetch a single booking by its id, returning its event type, host, start/end times, status, location, and payment (payment_status + amount_paid_cents/currency for paid bookings).",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpGetBooking)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_bookings",
 		Description: "List bookings in this workspace, newest first, with optional filters (status, date range, event type, host). Times are RFC3339 in UTC. Each booking includes payment fields (payment_status + amount_paid_cents/currency) for paid bookings — usable for revenue reporting.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpListBookings)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_booking",
-		Description: "Book a slot on an event type. slot_start must be an exact start from get_available_slots. Answers the event type's required intake questions if any. Returns the created booking (with its id and assigned host). Workspace owners and admins may set skip_availability to book a time that was never offered (outside working hours, inside the minimum notice, beyond the booking window); it is refused for anyone else, and a time that collides with an existing booking, or that is already in the past, is refused either way.",
+		Description: "Book a slot on an event type. slot_start must be an exact start from get_available_slots. Supply any required intake answers. Returns the booking with its ID and assigned host. Use the booking URL for payment or outbound phone bookings. Workspace owners and admins may set skip_availability to book outside working hours, inside the minimum notice, or beyond the booking window. It never overrides a booking conflict or permits booking in the past.",
 	}, h.mcpCreateBooking)
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -70,12 +75,25 @@ func (h *Handler) MCPServer() *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_meeting_notes",
 		Description: "Get the AI-generated meeting notes (Markdown) for a booking's built-in video call, produced by the notetaker after a recorded meeting. exists=false if the meeting wasn't recorded or notes aren't ready. NOTE: contains the meeting's spoken content.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpGetMeetingNotes)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_transcript",
 		Description: "Get the raw speech-to-text transcript for a booking's built-in video call (speakers labelled Speaker 0, Speaker 1, …). exists=false if the meeting wasn't recorded/transcribed. NOTE: contains the meeting's spoken content.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.mcpGetTranscript)
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_my_profile",
+		Description: "Get your workspace user ID, name, role, and IANA timezone. Availability rules and date overrides use this timezone.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, h.mcpGetMyProfile)
+
+	h.registerMCPEventTypeTools(s)
+	h.registerMCPAvailabilityTools(s)
+	h.registerMCPMemberTools(s)
+	h.registerMCPBookingManagementTools(s)
 
 	return s
 }
@@ -86,6 +104,7 @@ type listEventTypesIn struct{}
 
 type eventTypeBrief struct {
 	ID              string `json:"id" jsonschema:"the event type's slug — pass this as event_type_id to other tools"`
+	BookingURL      string `json:"booking_url"`
 	Name            string `json:"name"`
 	DurationMinutes int    `json:"duration_minutes"`
 	LocationType    string `json:"location_type"`
@@ -112,6 +131,7 @@ func (h *Handler) mcpListEventTypes(ctx context.Context, _ *mcp.CallToolRequest,
 		if err := rows.Scan(&e.ID, &e.Name, &e.DurationMinutes, &e.LocationType, &e.Description); err != nil {
 			return nil, listEventTypesOut{}, fmt.Errorf("list event types: scan: %w", err)
 		}
+		e.BookingURL = h.mcpBookingURL(e.ID)
 		out.EventTypes = append(out.EventTypes, e)
 	}
 	return nil, out, rows.Err()
@@ -133,11 +153,12 @@ type eventTypeHostBrief struct {
 }
 
 type getEventTypeIn struct {
-	EventTypeID string `json:"event_type_id" jsonschema:"the event type slug (from list_event_types)"`
+	EventTypeID string `json:"event_type_id" jsonschema:"the event type slug (from list_event_types or list_managed_event_types)"`
 }
 
 type getEventTypeOut struct {
 	ID              string               `json:"id"`
+	BookingURL      string               `json:"booking_url"`
 	Name            string               `json:"name"`
 	Description     string               `json:"description,omitempty"`
 	DurationMinutes int                  `json:"duration_minutes"`
@@ -148,15 +169,16 @@ type getEventTypeOut struct {
 
 func (h *Handler) mcpGetEventType(ctx context.Context, _ *mcp.CallToolRequest, in getEventTypeIn) (*mcp.CallToolResult, getEventTypeOut, error) {
 	out := getEventTypeOut{ID: in.EventTypeID, Questions: []eventTypeQuestion{}}
-	var etID string
+	var etID, visibility string
 	var isActive int
 	err := h.db.QueryRowContext(ctx, `
-		SELECT id, name, COALESCE(description, ''), duration_minutes, location_type, is_active
+		SELECT id, name, COALESCE(description, ''), duration_minutes, location_type, is_active, visibility
 		FROM event_types WHERE slug = ?`, in.EventTypeID).
-		Scan(&etID, &out.Name, &out.Description, &out.DurationMinutes, &out.LocationType, &isActive)
-	if err != nil || isActive == 0 {
+		Scan(&etID, &out.Name, &out.Description, &out.DurationMinutes, &out.LocationType, &isActive, &visibility)
+	if err != nil || isActive == 0 || !parseVisibility(visibility).PublicBookable() {
 		return nil, getEventTypeOut{}, fmt.Errorf("event type not found: %s", in.EventTypeID)
 	}
+	out.BookingURL = h.mcpBookingURL(in.EventTypeID)
 
 	// Intake questions, in form order. Materialize fully before the host queries below
 	// — the single-connection pool can't run a second query while this cursor is open.
@@ -475,11 +497,7 @@ func (h *Handler) mcpRescheduleBooking(ctx context.Context, _ *mcp.CallToolReque
 	if userID, fullAccess := mcpCallerScope(ctx); !fullAccess && b.HostID != userID {
 		return nil, bookingJSON{}, fmt.Errorf("booking not found: %s", in.BookingID)
 	}
-	var durMins int
-	if err := h.db.QueryRowContext(ctx, `SELECT duration_minutes FROM event_types WHERE id = ?`, b.EventTypeID).Scan(&durMins); err != nil {
-		return nil, bookingJSON{}, fmt.Errorf("load duration: %w", err)
-	}
-	newEnd := newStart.Add(time.Duration(durMins) * time.Minute)
+	newEnd := newStart.Add(b.EndAt.Sub(b.StartAt))
 	overridden, err := h.validateRescheduleTime(ctx, b.ID, b.EventTypeID, b.HostID, newStart, newEnd, overrideBy != "")
 	if err != nil {
 		// A target that has already passed is refused with or without the flag, and

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -40,12 +41,32 @@ func (h *Handler) CreateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, http.StatusBadRequest, "day_of_week must be 0 (Sun) through 6 (Sat)")
 		return
 	}
+	if message := validateAvailabilityRuleTimes(req.StartTime, req.EndTime); message != "" {
+		h.writeError(w, http.StatusBadRequest, message)
+		return
+	}
 
-	id := uid.New()
-	_, err := h.db.ExecContext(r.Context(), `
+	rule := availRuleJSON{
+		ID:          uid.New(),
+		EventTypeID: req.EventTypeID,
+		DayOfWeek:   req.DayOfWeek,
+		StartTime:   req.StartTime,
+		EndTime:     req.EndTime,
+	}
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "create availability rule: begin transaction", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if !h.checkGlobalAvailabilityRule(w, r.Context(), tx, user.ID, rule) {
+		return
+	}
+	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO availability_rules (id, user_id, event_type_id, day_of_week, start_time, end_time)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		id, user.ID, req.EventTypeID, req.DayOfWeek, req.StartTime, req.EndTime)
+		rule.ID, user.ID, rule.EventTypeID, rule.DayOfWeek, rule.StartTime, rule.EndTime)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "a rule for this day and time already exists")
@@ -56,13 +77,12 @@ func (h *Handler) CreateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.writeJSON(w, http.StatusCreated, availRuleJSON{
-		ID:          id,
-		EventTypeID: req.EventTypeID,
-		DayOfWeek:   req.DayOfWeek,
-		StartTime:   req.StartTime,
-		EndTime:     req.EndTime,
-	})
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "create availability rule: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h.writeJSON(w, http.StatusCreated, rule)
 }
 
 // ListAvailabilityRules handles GET /v1/availability-rules.
@@ -137,8 +157,15 @@ func (h *Handler) UpdateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "update availability rule: begin transaction", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
 	var current availRuleJSON
-	err := h.db.QueryRowContext(r.Context(),
+	err = tx.QueryRowContext(r.Context(),
 		`SELECT id, event_type_id, day_of_week, start_time, end_time
 		 FROM availability_rules WHERE id = ? AND user_id = ?`, id, user.ID).
 		Scan(&current.ID, &current.EventTypeID, &current.DayOfWeek, &current.StartTime, &current.EndTime)
@@ -151,6 +178,7 @@ func (h *Handler) UpdateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	original := current
 
 	if req.EventTypeId != nil {
 		var etId *string
@@ -171,16 +199,15 @@ func (h *Handler) UpdateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 	if req.EndTime != nil {
 		current.EndTime = *req.EndTime
 	}
-	if !validHHMM(current.StartTime) || !validHHMM(current.EndTime) {
-		h.writeError(w, http.StatusBadRequest, "start_time and end_time must be HH:MM (e.g. 09:00)")
-		return
-	}
-	if current.StartTime >= current.EndTime {
-		h.writeError(w, http.StatusBadRequest, "end_time must be after start_time")
+	if message := validateAvailabilityRuleTimes(current.StartTime, current.EndTime); message != "" {
+		h.writeError(w, http.StatusBadRequest, message)
 		return
 	}
 
-	_, err = h.db.ExecContext(r.Context(),
+	if current != original && !h.checkGlobalAvailabilityRule(w, r.Context(), tx, user.ID, current) {
+		return
+	}
+	_, err = tx.ExecContext(r.Context(),
 		`UPDATE availability_rules SET event_type_id=?, day_of_week=?, start_time=?, end_time=? WHERE id=? AND user_id=?`,
 		current.EventTypeID, current.DayOfWeek, current.StartTime, current.EndTime, id, user.ID)
 	if err != nil {
@@ -192,7 +219,45 @@ func (h *Handler) UpdateAvailabilityRule(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if err := tx.Commit(); err != nil {
+		h.logger.ErrorContext(r.Context(), "update availability rule: commit", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	h.writeJSON(w, http.StatusOK, current)
+}
+
+// SQLite's unique constraint allows duplicate rows when event_type_id is NULL.
+// Check global rules inside the write transaction to keep the same conflict behavior.
+func (h *Handler) checkGlobalAvailabilityRule(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, userID string, rule availRuleJSON) bool {
+	if rule.EventTypeID != nil {
+		return true
+	}
+	var duplicate bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM availability_rules
+		WHERE user_id = ? AND event_type_id IS NULL AND day_of_week = ?
+		  AND start_time = ? AND end_time = ? AND id != ?)`,
+		userID, rule.DayOfWeek, rule.StartTime, rule.EndTime, rule.ID).Scan(&duplicate); err != nil {
+		h.logger.ErrorContext(ctx, "check global availability rule", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return false
+	}
+	if duplicate {
+		h.writeError(w, http.StatusConflict, "a rule for this day and time already exists")
+		return false
+	}
+	return true
+}
+
+func validateAvailabilityRuleTimes(start, end string) string {
+	if !validHHMM(start) || !validHHMM(end) {
+		return "start_time and end_time must be HH:MM (e.g. 09:00)"
+	}
+	if start >= end {
+		return "end_time must be after start_time"
+	}
+	return ""
 }
 
 // DeleteAvailabilityRule handles DELETE /v1/availability-rules/{id}.
