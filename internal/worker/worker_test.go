@@ -56,6 +56,47 @@ func newWorker(t *testing.T, database *sql.DB, svc *webhook.Service) *worker.Wor
 		worker.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}))
 }
 
+func TestWorkerSkipsSettledOrIneligibleWebhookDeliveries(t *testing.T) {
+	for _, tc := range []struct {
+		name, update, wantStatus string
+	}{
+		{"completed before job cleanup", "UPDATE webhook_deliveries SET status = 'success'", "success"},
+		{"disabled subscription", "UPDATE webhooks SET is_active = 0", "failed"},
+		{"archived owner", "UPDATE users SET archived_at = '2026-01-01T00:00:00Z' WHERE id = 'host-01'", "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, svc := setup(t)
+			ctx := t.Context()
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("received a webhook POST for a delivery that must be skipped")
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer endpoint.Close()
+			wh, _, err := svc.Create(ctx, "host-01", endpoint.URL, []string{webhook.EventBookingCreated})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Enqueue(ctx, webhook.EventBookingCreated, webhook.BookingPayload{HostID: "host-01"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.ExecContext(ctx, tc.update); err != nil {
+				t.Fatal(err)
+			}
+			newWorker(t, database, svc).Poll(ctx)
+
+			var status string
+			var attempts int
+			if err := database.QueryRowContext(ctx, `SELECT status, attempt_count FROM webhook_deliveries WHERE webhook_id = ?`, wh.ID).
+				Scan(&status, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.wantStatus || attempts != 0 {
+				t.Fatalf("delivery status and attempts = %q, %d; want %q, 0", status, attempts, tc.wantStatus)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Successful delivery
 // ---------------------------------------------------------------------------

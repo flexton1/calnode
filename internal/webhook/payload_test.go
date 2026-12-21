@@ -2,6 +2,22 @@ package webhook
 
 import "testing"
 
+func TestCalendlyPhoneLocations(t *testing.T) {
+	for _, tc := range []struct {
+		kind, value, number string
+	}{
+		{"inbound_call", "+15550101000", "+15550101000"},
+		{"outbound_call", "tel:+15550101001", "+15550101001"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			got := bookingLocation("phone", tc.value)
+			if got == nil || got.Type != tc.kind || got.Location == nil || *got.Location != tc.number {
+				t.Fatalf("unexpected Calendly phone location: %+v", got)
+			}
+		})
+	}
+}
+
 func TestBuildData_defaultSetMatchesOriginalShape(t *testing.T) {
 	bd := enrichedBooking{
 		core: BookingPayload{
@@ -13,7 +29,7 @@ func TestBuildData_defaultSetMatchesOriginalShape(t *testing.T) {
 		// enrichment present but must NOT leak via the default set
 		attendeeEmail: "bob@example.com",
 		hostEmail:     "host@example.com",
-		answers:       []map[string]string{{"question": "Topic", "answer": "Demo"}},
+		answers:       []calendlyAnswer{{Question: "Topic", Answer: "Demo"}},
 	}
 	d := buildData(bd, defaultFields)
 	for _, k := range []string{"id", "event_type_slug", "host_id", "start_at", "end_at", "status", "created_at"} {
@@ -37,7 +53,7 @@ func TestBuildData_includesOnlySelected(t *testing.T) {
 	bd := enrichedBooking{
 		core:          BookingPayload{ID: "b1", Status: "confirmed"},
 		attendeeEmail: "bob@example.com",
-		answers:       []map[string]string{{"question": "Topic", "answer": "Demo"}},
+		answers:       []calendlyAnswer{{Question: "Topic", Answer: "Demo"}},
 	}
 	d := buildData(bd, []string{FieldAttendeeEmail, FieldAnswers})
 	if len(d) != 2 {

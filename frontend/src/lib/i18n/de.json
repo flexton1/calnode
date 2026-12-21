@@ -738,6 +738,30 @@
 		"headTitle": "Webhooks — Calnode",
 		"title": "Webhooks",
 		"subtitle": "Erhalten Sie Benachrichtigungen zu Buchungsereignissen in Echtzeit.",
+		"editTitle": "Webhook bearbeiten",
+		"format": {
+			"label": "Datenformat",
+			"calnode": "Calnode",
+			"calendly": "Calendly",
+			"calendlyHelp": "Sendet invitee.created bei der Buchungsbestätigung, einschließlich der Angaben und Antworten der eingeladenen Person. Verwenden Sie in n8n einen Webhook-Trigger mit der Methode POST.",
+			"calendlyScope": "Erfasst Termine, die Sie organisieren. Arbeitsbereichsadministratoren erhalten auch Buchungen für ihre eigenen Termintypen."
+		},
+		"eventTypes": {
+			"label": "Termintypen",
+			"all": "Alle Termintypen",
+			"selected": "Ausgewählte Termintypen",
+			"empty": "Es stehen keine Termintypen zur Auswahl.",
+			"loadError": "Termintypen konnten nicht geladen werden.",
+			"unavailable": "Nicht verfügbarer Termintyp"
+		},
+		"preview": {
+			"title": "Vorschau des Anfrageinhalts",
+			"description": "Beispiel für JSON-Daten, die per HTTP-POST gesendet werden.",
+			"event": "Ereignis für die Vorschau",
+			"copy": "JSON kopieren",
+			"defaultFields": "Wenn keine Felder ausgewählt sind, sendet Calnode seine Standardfelder.",
+			"loadError": "Die JSON-Vorschau konnte nicht geladen werden."
+		},
 		"new": {
 			"toggleCancel": "Abbrechen",
 			"toggleOpen": "Neuer Webhook",
@@ -758,7 +782,6 @@
 		"table": {
 			"url": "URL",
 			"events": "Ereignisse",
-			"fields": "Felder",
 			"status": "Status",
 			"created": "Erstellt"
 		},
@@ -769,6 +792,7 @@
 			"delete": "Webhook löschen"
 		},
 		"deliveries": {
+			"loadError": "Zustellungen konnten nicht geladen werden.",
 			"loading": "Zustellungen werden geladen…",
 			"empty": "Für diesen Webhook gibt es noch keine Zustellungen.",
 			"event": "Ereignis",
@@ -786,7 +810,8 @@
 		"validation": {
 			"url": "URL ist erforderlich.",
 			"https": "Die URL muss mit https:// beginnen.",
-			"events": "Wählen Sie mindestens ein Ereignis aus."
+			"events": "Wählen Sie mindestens ein Ereignis aus.",
+			"eventTypes": "Wählen Sie mindestens einen Termintyp aus."
 		},
 		"fieldGroup": {
 			"booking": "Buchung",

@@ -1683,7 +1683,7 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	// After the calendar phase, so the payload carries a minted Meet/Teams link. Not
 	// bound to ctx: the calendar phase may have spent it, and this is one local insert.
 	if h.webhookSvc != nil {
-		if err := h.webhookSvc.Enqueue(context.WithoutCancel(ctx), "booking.created", webhook.BookingPayload{
+		if err := h.webhookSvc.Enqueue(context.WithoutCancel(ctx), webhook.EventBookingCreated, webhook.BookingPayload{
 			ID:                 b.ID,
 			EventTypeSlug:      in.EventTypeSlug,
 			HostID:             b.HostID,
@@ -1695,6 +1695,7 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 			PaymentStatus:      paymentStatusForWebhook(b.PaymentStatus),
 			AmountPaidCents:    b.AmountPaidCents,
 			AmountPaidCurrency: b.AmountPaidCurrency,
+			BaseURL:            bData.BaseURL,
 		}); err != nil {
 			h.logger.Error("enqueue booking.created webhook", "error", err, "booking_id", b.ID)
 		}

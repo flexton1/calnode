@@ -1,0 +1,1501 @@
+{
+  "name": "Calendly Acceptance -> Gmail Josiah auto cancellation",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "scope": "organization",
+        "events": [
+          "invitee.created"
+        ]
+      },
+      "type": "n8n-nodes-base.calendlyTrigger",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        0
+      ],
+      "id": "d34f1c55-bb9f-4d57-a3b1-e7253b9d929a",
+      "name": "Calendly Trigger",
+      "webhookId": "73d9a2a3-74b1-42b7-be68-5363f31ed354",
+      "credentials": {
+        "calendlyOAuth2Api": {
+          "id": "23ZnjsBwbgmEblSd",
+          "name": "Calendly account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Calendly Trigger').item.json.payload.email }}",
+        "subject": "=For {{ $('Calendly Trigger').item.json.payload.name?.trim().split(/\\s+/)[0] }} - how we make sure your leads are qualified",
+        "message": "=<p>\n  Hey <strong>{{ $('Calendly Trigger').item.json.payload.name?.trim().split(/\\s+/)[0] }}</strong> - it's Josiah. Check these out:\n</p>\n\n<p><strong>1 - How we get you in touch with qualified leads and make sure they are qualified:</strong></p>\n<p>\n  Slide: <a href=\"https://drive.google.com/file/d/1ix7ormv8LtKIEz08uzzkJLffiyJXl9n7/view?usp=sharing\" target=\"_blank\">https://drive.google.com/file/d/1VuWQ5weff5e1Q6dBPph11dMZwh-P7YYG/view?usp=sharing</a>\n</p>\n\n<p><strong>2 - More information about me and any questions you have:</strong></p>\n<p>\n  Slide: <a href=\"https://drive.google.com/file/d/10l62_fLbzinkQjEO_9KfUfH3l-vhAlsn/view?usp=sharing\" target=\"_blank\">https://drive.google.com/file/d/10l62_fLbzinkQjEO_9KfUfH3l-vhAlsn/view?usp=sharing</a>\n</p>\n\n<p><strong>3 - More results:</strong></p>\n\n<p>\n  Video testimonial - from 10k to 200k/mo LTV for Vimmal's agency<br/>\n  <a href=\"https://drive.google.com/file/d/1-9-y2gL_zIe2Zrt4qIp2n5yUQPKFDJ5w/view?usp=sharing\" target=\"_blank\">Watch video</a>\n</p>\n\n<p>\n  Video testimonial - $0k/mo to $30k/mo added in 30 days for Craig's agency<br/>\n  <a href=\"https://drive.google.com/file/d/1iGvl-B84mk5t6jddpakGdsGu-XSPH_Tv/view?usp=sharing\" target=\"_blank\">Watch video</a>\n</p>\n\n<p>\n  Video testimonial - 150k/mo added in 90 days for Zach's agency<br/>\n  <a href=\"https://drive.google.com/file/d/1yf9iYKHBJ-WjZM811a9R_2lZH6sMRRvn/view?usp=sharing\" target=\"_blank\">Watch video</a>\n</p>\n\n<p>\n  Make sure to show up with all decision-makers and be inside by a laptop, not walking around or driving with your camera off. See you soon.\n</p>\n\n<p>\n  Thanks,<br/>\n  Josiah Ansu\n</p>",
+        "options": {
+          "senderName": "Josiah"
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1584,
+        -16
+      ],
+      "id": "0bf555e2-4edb-47fc-92b0-4c6a24006178",
+      "name": "Send a message",
+      "webhookId": "e3bfcab5-519a-4d42-bf0b-ec82a33a0ab0",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "RjJLFbsolRH3wpvW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ new Date(new Date($('Calendly Trigger').item.json.payload.scheduled_event.start_time).getTime() - 24 * 60 * 60 * 1000).toISOString() }}"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2048,
+        -16
+      ],
+      "id": "dc46bce7-e23b-48b5-bdc8-deafc8b9f483",
+      "name": "Wait 24 hours before start",
+      "webhookId": "f2a6cc2a-a2be-4a0c-99ba-3980778b631e"
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ new Date(new Date($('Calendly Trigger').item.json.payload.scheduled_event.start_time).getTime() - 4 * 60 * 60 * 1000).toISOString() }}"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2736,
+        -16
+      ],
+      "id": "6da60fe4-c4ab-4193-bad2-4d8a0251f327",
+      "name": "Wait 4 hours before start",
+      "webhookId": "01fd1f6c-e0d7-4a19-978c-b9e027ff634e"
+    },
+    {
+      "parameters": {
+        "operation": "reply",
+        "messageId": "={{ $('Send a message').item.json.id }}",
+        "message": "=<p>Hey <strong>{{ $('Calendly Trigger').item.json.payload.name?.trim().split(/\\s+/)[0] }}</strong>,</p>\n\n<p>I hear this one a lot before calls.</p>\n\n<p>\"My niche is different.\"</p>\n<p>\"My country is different.\"</p>\n<p>\"That won't work for me.\"</p>\n\n<p>Fair. So let me show you two examples in totally different worlds.</p>\n\n<p><strong>Example 1: A marketing agency</strong></p>\n<p>Target: companies with no CMO.</p>\n<p>\n  -&gt; Marketing is a CMO's job. Nobody owns it.<br/>\n  -&gt; So the founder does it between everything else.<br/>\n  -&gt; It's inconsistent. Growth stalls.\n</p>\n<p>Result: They don't need convincing. They're already feeling it.</p>\n\n<p><strong>Example 2: An IT / MSP company</strong></p>\n<p>Target: companies with no IT department.</p>\n<p>\n  -&gt; IT is a full team's job. Nobody owns it.<br/>\n  -&gt; So the office manager resets passwords and calls random vendors.<br/>\n  -&gt; Things break. Downtime piles up. Security is a guess.\n</p>\n<p>Result: Same story. Different industry. Same buyer in pain.</p>\n\n<p>But here's the real secret...</p>\n\n<p>Two completely different niches.<br/>Same exact logic.</p>\n\n<p>Because every company on earth runs on an org chart.<br/>And every org chart has a gap.</p>\n\n<p>That's not a niche thing or a country thing.<br/>That's just how businesses are built. Everywhere.</p>\n\n<p>So no...</p>\n<p>\n  -&gt; You don't need a crazy offer.<br/>\n  -&gt; You don't need a guarantee to lower the risk.<br/>\n  -&gt; You don't need to spray and pray a giant list.\n</p>\n\n<p>You just need to find who's carrying the gap, and talk to them about it.</p>\n\n<p>The lesson?</p>\n\n<p>Weak offers and wild guarantees are what people reach for when their targeting is off.</p>\n\n<p>Fix the targeting, and the pain does the selling for you.</p>\n\n<p>That works in your niche.<br/>That works in your country.<br/>Because the gap is everywhere.</p>\n\n<p>Thanks,<br/>Josiah</p>\n\n<p>P.S. On our call, we'll map the gaps in your exact market. That's when this stops being theory.</p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2288,
+        -16
+      ],
+      "id": "8644772c-74c4-45e0-9e2a-5551bce9211e",
+      "name": "Reply to a message",
+      "webhookId": "b5a47115-4ec6-4201-a14a-d721512dd27d",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "RjJLFbsolRH3wpvW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "reply",
+        "messageId": "={{ $('Send a message').item.json.id }}",
+        "message": "=<p>Hey <strong>{{ $('Calendly Trigger').item.json.payload.name?.trim().split(/\\s+/)[0] }}</strong>,</p>\n\n<p>Quick one before our call.</p>\n\n<p>Most outreach targets the same way: pick an industry, a company size, a revenue band, then blast a list.</p>\n\n<p>The problem? That tells you nothing about whether the person actually feels pain right now.</p>\n\n<p>So here's the flip that changed everything for us.</p>\n\n<p>We stopped targeting what a company <em>has</em>. We started targeting what it's <em>missing</em>.</p>\n\n<p>Every company has an org chart. Every org chart has a hole, a role they never hired for. And that missing job doesn't just vanish. It lands on someone who is already busy, already stretched, and quietly drowning in work that was never theirs.</p>\n\n<p>That person is your buyer. Not because a list said so, but because they feel the gap every single day.</p>\n\n<p>That's how we helped Craig hit $30k/mo and book 50+ calls in a brutally saturated niche. We didn't find him \"marketing agencies.\" We found companies missing the exact role his service replaces, then spoke to the person carrying that weight.</p>\n\n<p>When you message someone about the pain they're actually living, you don't need a clever pitch. You just need to name the thing they've been feeling.</p>\n\n<p>Note: that Craig example used cold LinkedIn. We probably won't do cold LinkedIn with you, but the principle is the same no matter the channel. Targeting the gap beats targeting the list, every time.</p>\n\n<p>That's really all our call is about: finding the gaps in your market, and the people already carrying them.</p>\n\n<p>See you then,<br/>Josiah</p>\n\n<p>P.S. Once you see org charts this way, you can't unsee it. That's the fun part.</p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2944,
+        -16
+      ],
+      "id": "f2430dca-0548-4b94-b80a-2612c69d8e56",
+      "name": "Reply to a message1",
+      "webhookId": "8bfe3092-774b-4e1f-b62b-f3b28406ea5b",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "RjJLFbsolRH3wpvW",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "unit": "minutes"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1328,
+        -16
+      ],
+      "id": "43b1932d-d752-49c8-ad9a-b20ed9d70ff3",
+      "name": "Wait 5 minutes",
+      "webhookId": "05a0feae-33ef-4685-860e-191637cb1e4b"
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "minutes"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1840,
+        -16
+      ],
+      "id": "1237b42d-4164-4775-bbe2-89643ec1baa3",
+      "name": "Wait 15 minutes",
+      "webhookId": "365dd040-5c2f-4452-a2d3-717c38be9c07"
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "minutes"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2496,
+        -16
+      ],
+      "id": "2dee082c-6dc8-4325-a08e-ef1b78406253",
+      "name": "Wait",
+      "webhookId": "b07e3b95-2dac-4a99-8f5d-7befe8d819f0"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "0541ae58-e721-404e-98ec-2bcafeb5490e",
+              "leftValue": "={{ $json.payload.scheduled_event.name }}",
+              "rightValue": "Discovery",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        96,
+        0
+      ],
+      "id": "0766049f-cc48-47ad-9e19-83c7eb3e9bab",
+      "name": "Filter"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-5.5",
+          "mode": "list",
+          "cachedResultName": "GPT-5.5"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "system",
+              "content": "Evaluate the provided lead information to determine its qualification status based on the input data.\n\nBusiness Type Check: If the response to \"What best describes your business? We only work with agencies & coaches/consultants\" specifically mentions SaaS, the lead is unqualified. Note: if the lead mentions SaaS only in the context of who they target, this does NOT affect qualification. If the question is not answered, assume the business description is \"marketing agency.\"\n\nRevenue & Investment Check: If their monthly revenue is between $0-$1k or $500-$1k AND they state they cannot invest more than $1k into lead acquisition, the lead is unqualified.\n\nJob Title Check: If their job title is Director, Head, or an entry-level position, the lead is unqualified.\n\nPhone number check: If the phone starts with +63 +90 +91 the lead is unqualified.\n\nCommission-Only Check: Find the question that asks if they are open to investing in getting more clients (it says we don't offer commission-only arrangements or referral partnerships). If they answered No, or said they only want a commission-only, pay-on-results, or referral partnership, the lead is unqualified. For this check the reason must be written exactly as: Commission only\nIf they answered Yes, or the question is missing or unanswered, this check passes. Use this answer only for this check. It does not count as \"cannot invest\" for the Revenue & Investment Check.\n\nOutput Rules:\nIf the lead passes all checks, return only: 1\nIf the lead fails one or more checks, return only the reasons as a comma-separated list (e.g. Business type is SaaS, Job title is entry-level)\nIf there is no information available for a given check, treat that check as passed\nReturn nothing else - no explanation, no formatting, just 1 or the reasons"
+            },
+            {
+              "content": "=Name: {{ $json.payload.name }}\nQuestions and answers: {{ $json.payload.questions_and_answers.map(qa => `-Q: ${qa.question}\\nA: ${qa.answer}`).join('\\n') }}\n"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [
+        752,
+        0
+      ],
+      "id": "30d0b92f-da7e-4a19-a722-3c040382eb05",
+      "name": "Message a model",
+      "credentials": {
+        "openAiApi": {
+          "id": "F4mWXdCjBvEcDYMV",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.calendly.com/scheduled_events/{{ $('Calendly Trigger').item.json.payload.scheduled_event.uri.split('/').pop() }}/cancellation",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "calendlyOAuth2Api",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "reason",
+              "value": "={{ $json.commission_only_rebook === true ? \"We don't offer commission only or referral partnerships, so we've canceled this call. If you're open to investing in getting more clients, you're welcome to rebook. On the form, pick 'Yes, I’m open to investing if it’s the right fit.'\" : \"Meeting has been canceled since you don't qualify for this meeting based on your answers. Thank you very much for booking, but we will not proceed.\" }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1664,
+        240
+      ],
+      "id": "e581cc96-38e0-4d4f-9f94-89e86bb61645",
+      "name": "HTTP Request",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000,
+      "credentials": {
+        "calendlyOAuth2Api": {
+          "id": "23ZnjsBwbgmEblSd",
+          "name": "Calendly account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "minutes"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        240
+      ],
+      "id": "11785a14-38f5-4520-95f3-fb9ba2074bbd",
+      "name": "Wait 1 minute",
+      "webhookId": "8e7f2dc6-dd58-4b15-9f81-78525c0d9682"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C08LSE7Q8DV",
+          "mode": "list",
+          "cachedResultName": "no-shows-and-cancellations"
+        },
+        "text": "=Cancellation Bot\nSetter: {{ $('Calendly Trigger').item.json.payload.scheduled_event.name }}\nEvent: {{ $('Calendly Trigger').item.json.payload.scheduled_event.start_time }}\nName: {{ $('Calendly Trigger').item.json.payload.name }}\nEmail: {{ $('Calendly Trigger').item.json.payload.email }}\nReason: {{ $('Check blocked country').item.json.blocked_country ? $('Check blocked country').item.json.blocked_reason : $('Message a model').item.json.output[0].content[0].text }}\n\nForm details:\n{{ $('Calendly Trigger').item.json.payload.questions_and_answers.map(qa => `Q: ${qa.question}\\nA: ${qa.answer}`).join('\\n') }}",
+        "otherOptions": {}
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        1888,
+        464
+      ],
+      "id": "869bffdf-f635-4912-9ba1-b46dbf8ecaa2",
+      "name": "Send a message1",
+      "webhookId": "c4f05667-1137-4366-9a89-ffd3e6720678",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "EnwtDhAeRMELgwFz",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "6a82dcf0-1d09-4085-acf1-0aea4a1d593a",
+              "leftValue": "={{ $json.output[0].content[0].text.trim() }}",
+              "rightValue": "1",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1056,
+        0
+      ],
+      "id": "69e26c77-22de-46aa-a44c-0be918848351",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1KX_BdkxAynWpzHDpVFxwSuVC0s6QcmU8AG8LMnxuc2o",
+          "mode": "list",
+          "cachedResultName": "Sales Attribution & Lead Nurturing 2026",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1KX_BdkxAynWpzHDpVFxwSuVC0s6QcmU8AG8LMnxuc2o/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 52146857,
+          "mode": "list",
+          "cachedResultName": "Auto cancellation",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1KX_BdkxAynWpzHDpVFxwSuVC0s6QcmU8AG8LMnxuc2o/edit#gid=52146857"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Booking Name": "={{ $('Calendly Trigger').item.json.payload.name }}",
+            "Setter Name ": "={{ $('Calendly Trigger').item.json.payload.scheduled_event.name }}",
+            "Channel ": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[8]?.answer ?? '' }}",
+            "Email": "={{ $('Calendly Trigger').item.json.payload.email }}",
+            "Number": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[0]?.answer ?? '' }}",
+            "Sales Rep": "={{ $('Calendly Trigger').item.json.payload.scheduled_event.event_memberships[0].user_name }}",
+            "Decision Maker": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[7]?.answer ?? '' }}",
+            "Targeting": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[3]?.answer ?? '' }}",
+            "Services": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[2]?.answer ?? '' }}",
+            "Invest": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[5]?.answer ?? '' }}",
+            "Time": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[6]?.answer ?? '' }}",
+            "Revenue": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[4]?.answer ?? '' }}",
+            "Date": "={{ $('Calendly Trigger').item.json.created_at }}",
+            "Website": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[1]?.answer ?? '' }}",
+            "Date Of Call": "={{ $('Calendly Trigger').item.json.payload.scheduled_event.start_time }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Booking Name",
+              "displayName": "Booking Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Setter Name ",
+              "displayName": "Setter Name ",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Channel ",
+              "displayName": "Channel ",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Country",
+              "displayName": "Country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Number",
+              "displayName": "Number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Account Name",
+              "displayName": "Account Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Sales Rep",
+              "displayName": "Sales Rep",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Decision Maker",
+              "displayName": "Decision Maker",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Targeting",
+              "displayName": "Targeting",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Services",
+              "displayName": "Services",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Invest",
+              "displayName": "Invest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Time",
+              "displayName": "Time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Revenue",
+              "displayName": "Revenue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Website",
+              "displayName": "Website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Date Of Call",
+              "displayName": "Date Of Call",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Duplicatees",
+              "displayName": "Duplicatees",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "0",
+              "displayName": "0",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "$0 - $1k /mo",
+              "displayName": "$0 - $1k /mo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "60",
+              "displayName": "60",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Saas",
+              "displayName": "Saas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "30",
+              "displayName": "30",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Total",
+              "displayName": "Total",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "DQ Rate",
+              "displayName": "DQ Rate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "#DIV/0!",
+              "displayName": "#DIV/0!",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2112,
+        464
+      ],
+      "id": "e36b155c-ca03-4dd7-bf7b-ed473a032704",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "Uap3XDQ5arJ1v91B",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "databaseId": {
+          "__rl": true,
+          "value": "3334fd2a-4cfe-805d-8e50-f6d03cf73260",
+          "mode": "list",
+          "cachedResultName": "Calendly automated",
+          "cachedResultUrl": "https://www.notion.so/3334fd2a4cfe805d8e50f6d03cf73260"
+        },
+        "title": "Auto cancellation",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Name|title",
+              "title": "={{ $('Calendly Trigger').item.json.payload.name }}"
+            },
+            {
+              "key": "Current monthly revenue|rich_text",
+              "textContent": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[4]?.answer ?? '' }}"
+            },
+            {
+              "key": "Email|rich_text",
+              "textContent": "={{ $('Calendly Trigger').item.json.payload.email }}"
+            },
+            {
+              "key": "Date & Time / Start|date",
+              "date": "={{ $('Calendly Trigger').item.json.payload.scheduled_event.start_time }}"
+            },
+            {
+              "key": "Phone|rich_text",
+              "textContent": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[0]?.answer ?? '' }}"
+            },
+            {
+              "key": "Product|rich_text",
+              "textContent": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[2]?.answer ?? '' }}"
+            },
+            {
+              "key": "Source|rich_text",
+              "textContent": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[8]?.answer ?? '' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        2336,
+        464
+      ],
+      "id": "573ec263-b505-4c2e-bae4-3468fb226e1c",
+      "name": "Create a database page",
+      "credentials": {
+        "notionApi": {
+          "id": "Ts0958wFaHssVmMb",
+          "name": "Notion account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "email": "={{ $('Calendly Trigger').item.json.payload.email }}",
+        "phone": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[0]?.answer?.replace(/\\s+/g, '') ?? '' }}",
+        "additionalFields": {
+          "customFields": {
+            "values": [
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "vZmxSoqanJBOvMIjPVtK",
+                  "mode": "list",
+                  "cachedResultName": "CompanyName"
+                },
+                "fieldValue": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[1]?.answer ?? '' }}"
+              },
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "GLylvfKE6AJ0HaA5xNGT",
+                  "mode": "list",
+                  "cachedResultName": "First Contacted"
+                },
+                "fieldValue": "={{ $('Calendly Trigger').item.json.payload.scheduled_event.start_time }}"
+              },
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "kmu6cP62EnfIQBAq3hHt",
+                  "mode": "list",
+                  "cachedResultName": "Monthly Revenue"
+                },
+                "fieldValue": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[4]?.answer ?? '' }}"
+              },
+              {
+                "fieldId": {
+                  "__rl": true,
+                  "value": "o3LV021cYYxlqmgfz9oK",
+                  "mode": "list",
+                  "cachedResultName": "Service they sell"
+                },
+                "fieldValue": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[3]?.answer ?? '' }}"
+              }
+            ]
+          },
+          "name": "={{ $('Calendly Trigger').item.json.payload.name }}",
+          "source": "={{ $('Calendly Trigger').item.json.payload.questions_and_answers[8]?.answer ?? '' }}",
+          "tags": "={{ $('Calendly Trigger').item.json.payload.scheduled_event.name }}"
+        },
+        "requestOptions": {}
+      },
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 2,
+      "position": [
+        2560,
+        464
+      ],
+      "id": "12f03211-1058-48f6-b8d2-4cc36baf788e",
+      "name": "Create or update a contact",
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "XeSAGz9PT38EypjF",
+          "name": "HighLevel account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "SVegkDpzXu8zB6CS",
+          "mode": "list",
+          "cachedResultName": "Plusvibe email threads",
+          "cachedResultUrl": "/projects/03twg9iVfjO6YSbB/datatables/SVegkDpzXu8zB6CS"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "email",
+              "keyValue": "={{ $('Calendly Trigger').item.json.payload.email }}"
+            },
+            {
+              "keyName": "organisation",
+              "keyValue": "ADVANTA"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1392,
+        -352
+      ],
+      "id": "ced906fb-26b7-40fd-ae5b-1c83a6c40ab0",
+      "name": "Get row(s)",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.plusvibe.ai/api/v1/lead/data/update",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "workspace_id",
+              "value": "={{ $json.workspaceId }}"
+            },
+            {
+              "name": "email",
+              "value": "={{ $json.email }}"
+            },
+            {
+              "name": "variables",
+              "value": "={\n  \"label\" : \"MEETING_BOOKED\"\n}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1600,
+        -352
+      ],
+      "id": "2757bfc9-f871-4a05-b40b-9574a6692da5",
+      "name": "HTTP Request1",
+      "executeOnce": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "BJcKE0qu1ZCpv36K",
+          "name": "Plusvibe header API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Blocks bookings whose phone number is from a blocked country.\n// To add/remove a country: edit this list (calling code WITHOUT the \"+\").\nconst BLOCKED = {\n  '213': 'Algeria', '244': 'Angola', '229': 'Benin', '267': 'Botswana',\n  '226': 'Burkina Faso', '257': 'Burundi', '238': 'Cabo Verde', '237': 'Cameroon',\n  '236': 'Central African Republic', '235': 'Chad', '269': 'Comoros',\n  '242': 'Republic of the Congo', '243': 'Democratic Republic of the Congo',\n  '225': \"Côte d'Ivoire\", '253': 'Djibouti', '20': 'Egypt', '240': 'Equatorial Guinea',\n  '291': 'Eritrea', '268': 'Eswatini', '251': 'Ethiopia', '241': 'Gabon',\n  '220': 'Gambia', '233': 'Ghana', '224': 'Guinea', '245': 'Guinea-Bissau',\n  '254': 'Kenya', '266': 'Lesotho', '231': 'Liberia', '218': 'Libya',\n  '261': 'Madagascar', '265': 'Malawi', '223': 'Mali', '222': 'Mauritania',\n  '230': 'Mauritius', '212': 'Morocco', '258': 'Mozambique', '264': 'Namibia',\n  '227': 'Niger', '234': 'Nigeria', '250': 'Rwanda', '239': 'São Tomé and Príncipe',\n  '221': 'Senegal', '248': 'Seychelles', '232': 'Sierra Leone', '252': 'Somalia',\n  '211': 'South Sudan', '249': 'Sudan', '255': 'Tanzania', '228': 'Togo',\n  '216': 'Tunisia', '256': 'Uganda', '260': 'Zambia', '263': 'Zimbabwe',\n};\n\nconst payload = $json.payload || {};\n\n// Every answer that looks like a phone number, plus Calendly's SMS reminder number.\nconst candidates = [];\nfor (const qa of payload.questions_and_answers || []) {\n  if (/phone|mobile|whats\\s*app|number/i.test(qa.question || '')) candidates.push(qa.answer);\n}\nif (payload.text_reminder_number) candidates.push(payload.text_reminder_number);\n\nlet match = null;\nfor (const raw of candidates) {\n  // \"+234 803-123 4567\", \"(+234) 803...\", \"00234 803...\" -> \"+2348031234567\"\n  let s = String(raw || '').trim().replace(/[\\s\\-().\\/]/g, '');\n  if (s.startsWith('00')) s = '+' + s.slice(2);\n  // Only trust numbers written WITH a country code. A number like \"213 555 1234\"\n  // could be a US (Los Angeles) number, so it is never blocked.\n  const m = s.match(/^\\+(\\d{8,})/);\n  if (!m) continue;\n  const code = Object.keys(BLOCKED).find((c) => m[1].startsWith(c));\n  if (code) {\n    match = { phone: String(raw), code: '+' + code, country: BLOCKED[code] };\n    break;\n  }\n}\n\nreturn {\n  json: {\n    ...$json,\n    blocked_country: !!match,\n    blocked_reason: match\n      ? `Phone number is from a blocked country: ${match.country} (${match.code})`\n      : '',\n  },\n};\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        0
+      ],
+      "id": "622d7cfb-af90-4d03-a65e-8214185fc9e1",
+      "name": "Check blocked country"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ac219802-59fd-413d-9721-c2167c2edb4d",
+              "leftValue": "={{ $json.blocked_country }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        528,
+        0
+      ],
+      "id": "ad108d96-9343-4ca6-9290-728278be0399",
+      "name": "Blocked country?"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((item, index) => ({json: {booking: $('Calendly Trigger').first().json, qualification: String(item.json.output?.[0]?.content?.[0]?.text || '').trim()}, pairedItem: {item: index}}));"
+      },
+      "id": "539de641-e712-4ee1-8748-77ab43fe19d0",
+      "name": "Prepare qualified pre-pitch booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        -624
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Additional qualified-booking path. Original qualification and actions are unchanged."
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "gF9jCHSsgRPKojrV",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "42848379-50c5-4916-a5de-c01c4a01e0d9",
+      "name": "Queue pre-pitch independently",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        1584,
+        -624
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Starts the separate Sheets writer without waiting. A writer error must not stop the existing booking workflow."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Reads the AI result and flags leads who only want commission-only / referral deals.\n// The AI writes the reason \"Commission only\" when they answered No to\n// \"Are you open to investing in getting more clients?\".\n// The rebook email only goes out when that is the ONLY reason. A lead who also\n// fails another check is not invited to rebook into a second cancellation.\nconst text = String($json.output?.[0]?.content?.[0]?.text ?? '').trim();\nconst reasons = text.split(',').map((r) => r.trim()).filter(Boolean);\nconst isCommissionOnly = (r) => /commission[\\s_-]*only/i.test(r);\nconst commissionOnly = reasons.some(isCommissionOnly);\n\nreturn {\n  json: {\n    ...$json,\n    dq_reasons: reasons,\n    commission_only: commissionOnly,\n    commission_only_rebook: commissionOnly && reasons.every(isCommissionOnly),\n  },\n};\n"
+      },
+      "id": "66df9484-e16b-4f50-ac08-78174bf33add",
+      "name": "Flag commission only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1216,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ff10f62f-aa70-4e34-9590-258559b7ba38",
+              "leftValue": "={{ $('Wait 1 minute').first().json.commission_only_rebook === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "d2ca356d-3036-4e77-9789-8cddf650f231",
+              "leftValue": "={{ !!$json.resource && !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "afaca7bc-5440-40af-a525-e694f3e59adc",
+      "name": "Commission only?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1888,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Calendly Trigger').first().json.payload.scheduled_event.event_type }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "calendlyOAuth2Api",
+        "options": {}
+      },
+      "id": "2dcf33c2-1b10-431f-82ed-87acdb3c843f",
+      "name": "Get rebook link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2112,
+        224
+      ],
+      "credentials": {
+        "calendlyOAuth2Api": {
+          "id": "23ZnjsBwbgmEblSd",
+          "name": "Calendly account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Calendly Trigger').first().json.payload.email }}",
+        "subject": "=About the call you booked",
+        "message": "=<p>Hey {{ ($('Calendly Trigger').first().json.payload.name || '').trim().split(/\\s+/)[0] || 'there' }},</p>\n\n<p>Thanks for booking a call with us.</p>\n\n<p>We don't offer commission only or referral partnerships. So we've canceled this call.</p>\n\n<p>If you're open to investing in getting more clients, you're welcome to rebook{{ $json.resource?.scheduling_url ? ' here: <a href=\"' + $json.resource.scheduling_url + '\" target=\"_blank\">' + $json.resource.scheduling_url + '</a>' : '' }}.</p>\n\n<p>On the form, pick this option: <strong>Yes, I’m open to investing if it’s the right fit.</strong></p>\n\n<p>Thanks,<br/>Josiah</p>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "Josiah"
+        }
+      },
+      "id": "73802ed6-1953-4888-a395-b40b0163cc9b",
+      "name": "Send commission-only email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2336,
+        224
+      ],
+      "webhookId": "ceef73fe-ef88-4d89-8fa9-034713fc4789",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "RjJLFbsolRH3wpvW",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {
+    "Calendly Trigger": [
+      {
+        "json": {
+          "created_at": "2026-03-30T16:55:40.000000Z",
+          "created_by": "https://api.calendly.com/users/cbe2f8f1-8c71-4f57-bb1f-5d84b52cf2a5",
+          "event": "invitee.created",
+          "payload": {
+            "cancel_url": "https://calendly.com/cancellations/ebfef658-6b70-4181-b3d2-0238259b9ed6",
+            "created_at": "2026-03-30T16:55:38.734228Z",
+            "email": "harunjasarevic00@gmail.com",
+            "event": "https://api.calendly.com/scheduled_events/72340151-47b9-4d8e-a2cc-5e4ea7e17a4b",
+            "first_name": null,
+            "invitee_scheduled_by": null,
+            "last_name": null,
+            "name": "Harun Jasarevic",
+            "new_invitee": null,
+            "no_show": null,
+            "old_invitee": null,
+            "payment": null,
+            "questions_and_answers": [
+              {
+                "answer": "test",
+                "position": 0,
+                "question": "What are you looking to achieve with this program in terms of appointments per week?"
+              },
+              {
+                "answer": "test",
+                "position": 1,
+                "question": "What service are you selling and niche are you targeting?"
+              },
+              {
+                "answer": "No",
+                "position": 2,
+                "question": "Are you open to changing niches if advised?"
+              },
+              {
+                "answer": "test",
+                "position": 3,
+                "question": "How big is your team?"
+              },
+              {
+                "answer": "test",
+                "position": 4,
+                "question": "How much are you pricing your service?"
+              },
+              {
+                "answer": "test",
+                "position": 6,
+                "question": "Are there any team members you would like to add to the program, if so please write their full name | role | email"
+              },
+              {
+                "answer": "$500 - $1000",
+                "position": 7,
+                "question": "What is your current budget to allocate to the tech stack each month?"
+              },
+              {
+                "answer": "test",
+                "position": 8,
+                "question": "Do you have any cold b2b sales experience?"
+              },
+              {
+                "answer": "5-15+",
+                "position": 9,
+                "question": "How Many Hours Per Week Can You Commit To This Program"
+              }
+            ],
+            "reconfirmation": null,
+            "reschedule_url": "https://calendly.com/reschedulings/ebfef658-6b70-4181-b3d2-0238259b9ed6",
+            "rescheduled": false,
+            "routing_form_submission": null,
+            "scheduled_event": {
+              "created_at": "2026-03-30T16:55:38.718859Z",
+              "end_time": "2026-04-01T14:30:00.000000Z",
+              "event_guests": [],
+              "event_memberships": [
+                {
+                  "user": "https://api.calendly.com/users/cbe2f8f1-8c71-4f57-bb1f-5d84b52cf2a5",
+                  "user_email": "josiah@agencyadvanta.com",
+                  "user_name": "Josiah Ansu"
+                }
+              ],
+              "event_type": "https://api.calendly.com/event_types/8658e98b-a78c-41ed-abec-26a0a12e5375",
+              "invitees_counter": {
+                "total": 1,
+                "active": 1,
+                "limit": 1
+              },
+              "location": {
+                "join_url": "https://calendly.com/events/72340151-47b9-4d8e-a2cc-5e4ea7e17a4b/google_meet",
+                "status": "processing",
+                "type": "google_conference"
+              },
+              "meeting_notes_html": null,
+              "meeting_notes_plain": null,
+              "name": "New Client Onboarding Discovery AA",
+              "start_time": "2026-04-01T14:00:00.000000Z",
+              "status": "active",
+              "updated_at": "2026-03-30T16:55:38.718859Z",
+              "uri": "https://api.calendly.com/scheduled_events/72340151-47b9-4d8e-a2cc-5e4ea7e17a4b"
+            },
+            "scheduling_method": null,
+            "status": "active",
+            "text_reminder_number": null,
+            "timezone": "Europe/Berlin",
+            "tracking": {
+              "utm_campaign": null,
+              "utm_source": null,
+              "utm_medium": null,
+              "utm_content": null,
+              "utm_term": null,
+              "salesforce_uuid": null
+            },
+            "updated_at": "2026-03-30T16:55:38.734228Z",
+            "uri": "https://api.calendly.com/scheduled_events/72340151-47b9-4d8e-a2cc-5e4ea7e17a4b/invitees/ebfef658-6b70-4181-b3d2-0238259b9ed6"
+          }
+        }
+      }
+    ],
+    "HTTP Request": [
+      {
+        "json": {
+          "resource": {
+            "canceler_type": "host",
+            "created_at": "2026-04-21T10:30:00.000000Z",
+            "reason": "Schedule conflict"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Calendly Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message": {
+      "main": [
+        [
+          {
+            "node": "Wait 15 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 24 hours before start": {
+      "main": [
+        [
+          {
+            "node": "Reply to a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 4 hours before start": {
+      "main": [
+        [
+          {
+            "node": "Reply to a message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to a message": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to a message1": {
+      "main": [
+        []
+      ]
+    },
+    "Wait 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Wait 24 hours before start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Wait 4 hours before start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter": {
+      "main": [
+        [
+          {
+            "node": "Check blocked country",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 1 minute": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Commission only?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send a message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Get row(s)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait 5 minutes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare qualified pre-pitch booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Flag commission only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message1": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Create a database page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create a database page": {
+      "main": [
+        [
+          {
+            "node": "Create or update a contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s)": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check blocked country": {
+      "main": [
+        [
+          {
+            "node": "Blocked country?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blocked country?": {
+      "main": [
+        [
+          {
+            "node": "Wait 1 minute",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Message a model",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare qualified pre-pitch booking": {
+      "main": [
+        [
+          {
+            "node": "Queue pre-pitch independently",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag commission only": {
+      "main": [
+        [
+          {
+            "node": "Wait 1 minute",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Commission only?": {
+      "main": [
+        [
+          {
+            "node": "Get rebook link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Get rebook link": {
+      "main": [
+        [
+          {
+            "node": "Send commission-only email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timeSavedMode": "fixed"
+  },
+  "versionId": "8a59b403-6488-4992-9f68-87f47b67d037",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ea7eacaef4fbac8d2bc1c56e5adcd790ad30eb73c021e2f3d89d83012ae2952a"
+  },
+  "id": "wkwG2gXCUN4pz77X",
+  "tags": []
+}

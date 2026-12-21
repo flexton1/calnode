@@ -134,6 +134,84 @@ func TestCreateWebhook_requiresAuth(t *testing.T) {
 	}
 }
 
+func TestCalendlyWebhookConfiguration(t *testing.T) {
+	h, database, apiKey, _ := setupWorkspaceWithDB(t)
+	_, eventTypeID := seedEventTypeHTTP(t, h, apiKey)
+	seedRoleUser(t, database, "other-host", "other@example.com", 0, 0, "other-host-key")
+	_, otherEventTypeID := seedEventTypeHTTP(t, h, "other-host-key")
+
+	create := func(baseURL, typeID string) *httptest.ResponseRecorder {
+		req := authReq(http.MethodPost, "/v1/webhooks", fmt.Sprintf(
+			`{"url":%q,"format":"calendly","event_type_ids":[%q]}`, baseURL, typeID), apiKey)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.CreateWebhook)(rec, req)
+		return rec
+	}
+
+	// A public IP literal exercises URL validation without a network or DNS lookup.
+	const endpoint = "https://8.8.8.8/webhook"
+	mustStatus(t, create("http://8.8.8.8/webhook", eventTypeID), http.StatusBadRequest, "Calendly requires HTTPS")
+	mustStatus(t, create(endpoint, otherEventTypeID), http.StatusBadRequest, "reject another user's event type")
+	wh := mustCreated(t, create(endpoint, eventTypeID), "create scoped Calendly webhook")
+	id := mustString(t, wh, "id", "create webhook")
+	if wh["format"] != "calendly" || fmt.Sprint(wh["event_type_ids"]) != "["+eventTypeID+"]" ||
+		fmt.Sprint(wh["events"]) != "[booking.created]" {
+		t.Fatalf("unexpected subscription: %v", wh)
+	}
+
+	patch := func(body string) *httptest.ResponseRecorder {
+		req := authReq(http.MethodPatch, "/v1/webhooks/"+id, body, apiKey)
+		req.SetPathValue("id", id)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.PatchWebhook)(rec, req)
+		return rec
+	}
+	mustStatus(t, patch(`{"events":["booking.cancelled"]}`), http.StatusBadRequest, "reject unsupported Calendly event")
+	mustStatus(t, patch(`{"fields":["id"]}`), http.StatusBadRequest, "reject field selection for Calendly")
+	mustStatus(t, patch(fmt.Sprintf(`{"event_type_ids":[%q]}`, otherEventTypeID)), http.StatusBadRequest, "reject inaccessible filter")
+	mustStatus(t, patch(`{"event_type_ids":[]}`), http.StatusNoContent, "switch to all event types")
+
+	rec := httptest.NewRecorder()
+	h.RequireAuth(h.ListWebhooks)(rec, authReq(http.MethodGet, "/v1/webhooks", "", apiKey))
+	mustStatus(t, rec, http.StatusOK, "list subscriptions")
+	var list struct {
+		Items []struct {
+			Format       string   `json:"format"`
+			EventTypeIDs []string `json:"event_type_ids"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].Format != "calendly" || list.Items[0].EventTypeIDs == nil || len(list.Items[0].EventTypeIDs) != 0 {
+		t.Fatalf("expected one Calendly subscription with an empty event type filter, got %+v", list.Items)
+	}
+}
+
+func TestPreviewWebhook(t *testing.T) {
+	h, apiKey, _ := setupWorkspace(t)
+	const path = "/v1/webhooks/preview"
+	for _, tc := range []struct {
+		name, body, event, dataKey string
+	}{
+		{"calendly", `{"format":"calendly","event":"booking.created"}`, "invitee.created", "payload"},
+		{"calnode", `{"event":"booking.created","fields":["attendee_email"]}`, "booking.created", "data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.RequireAuth(h.PreviewWebhook)(rec, authReq(http.MethodPost, path, tc.body, apiKey))
+			got := mustJSON(t, rec, http.StatusOK, "preview webhook")
+			data, ok := got[tc.dataKey].(map[string]any)
+			if got["event"] != tc.event || !ok || len(data) == 0 {
+				t.Fatalf("unexpected preview response: %v", got)
+			}
+			if tc.name == "calnode" && (len(data) != 1 || data["attendee_email"] == nil) {
+				t.Fatalf("preview did not select the requested field: %v", data)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ListWebhooks
 // ---------------------------------------------------------------------------

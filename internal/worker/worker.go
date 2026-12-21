@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/calnode/calnode/internal/branding"
@@ -432,44 +434,54 @@ func (w *Worker) deliverWebhook(ctx context.Context, jobPayload string) error {
 		return fmt.Errorf("worker: parse job payload: %w", err)
 	}
 
-	var (
-		deliveryPayload string
-		event           string
-		webhookURL      string
-		secretEnc       string
-	)
-	err := w.db.QueryRowContext(ctx, `
-		SELECT d.payload, d.event, wh.url, wh.secret_enc
-		FROM webhook_deliveries d
-		JOIN webhooks wh ON wh.id = d.webhook_id
-		WHERE d.id = ?`, p.WebhookDeliveryID).
-		Scan(&deliveryPayload, &event, &webhookURL, &secretEnc)
-	if err == sql.ErrNoRows {
-		return nil // delivery or webhook deleted; skip silently
-	}
+	d, err := w.svc.GetPendingDelivery(ctx, p.WebhookDeliveryID)
 	if err != nil {
 		return fmt.Errorf("worker: fetch delivery: %w", err)
 	}
+	if d == nil {
+		return nil
+	}
+	if !d.CanSend {
+		if _, err := w.db.ExecContext(ctx, `
+			UPDATE webhook_deliveries SET status = 'failed', last_attempted_at = ?
+			WHERE id = ? AND status = 'pending'`, time.Now().UTC().Format(time.RFC3339), p.WebhookDeliveryID); err != nil {
+			return fmt.Errorf("worker: close ineligible webhook delivery: %w", err)
+		}
+		return nil
+	}
 
-	secret, err := w.svc.DecryptSecret(secretEnc)
+	secret, err := w.svc.DecryptSecret(d.EncryptedSecret)
 	if err != nil {
 		return fmt.Errorf("worker: decrypt secret: %w", err)
 	}
 
-	payloadBytes := []byte(deliveryPayload)
+	payloadBytes := []byte(d.Payload)
 	sig := webhook.Sign(secret, payloadBytes)
+	calendly := d.Event == webhook.EventInviteeCreated
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL,
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL,
 		bytes.NewReader(payloadBytes))
 	if err != nil {
+		if calendly {
+			return errors.New("worker: invalid Calendly webhook destination")
+		}
 		return fmt.Errorf("worker: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Calnode-Signature", sig)
-	req.Header.Set("X-Calnode-Event", event)
+	req.Header.Set("X-Calnode-Event", d.Event)
 	req.Header.Set("X-Calnode-Delivery", p.WebhookDeliveryID)
 
-	resp, err := w.httpClient.Do(req)
+	client := w.httpClient
+	if calendly {
+		// Only send invitee data to the configured endpoint.
+		directClient := *client
+		directClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &directClient
+	}
+	resp, err := client.Do(req)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err != nil {
 		// Transient transport failure: the job retries, so the delivery is
@@ -480,6 +492,11 @@ func (w *Worker) deliverWebhook(ctx context.Context, jobPayload string) error {
 			SET status = 'pending', attempt_count = attempt_count + 1, last_attempted_at = ?
 			WHERE id = ?`, now, p.WebhookDeliveryID); uerr != nil {
 			w.logger.Error("worker: mark webhook delivery pending", "error", uerr, "delivery_id", p.WebhookDeliveryID)
+		}
+		// Receiver URLs can contain credentials in their path or query.
+		var requestErr *url.Error
+		if calendly && errors.As(err, &requestErr) {
+			err = requestErr.Err
 		}
 		return fmt.Errorf("worker: http post: %w", err)
 	}
@@ -500,7 +517,7 @@ func (w *Worker) deliverWebhook(ctx context.Context, jobPayload string) error {
 		w.logger.Error("worker: record webhook delivery result", "error", uerr, "delivery_id", p.WebhookDeliveryID)
 	}
 
-	if status == "pending" && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+	if status == "pending" {
 		return fmt.Errorf("worker: endpoint returned HTTP %d", resp.StatusCode)
 	}
 	return nil

@@ -738,6 +738,30 @@
 		"headTitle": "Webhooks — Calnode",
 		"title": "Webhooks",
 		"subtitle": "Recevez des notifications en temps réel pour les événements de réservation.",
+		"editTitle": "Modifier le webhook",
+		"format": {
+			"label": "Format des données",
+			"calnode": "Calnode",
+			"calendly": "Calendly",
+			"calendlyHelp": "Envoie invitee.created à la confirmation d’une réservation, avec les informations et réponses de la personne invitée. Dans n8n, utilisez un déclencheur Webhook avec la méthode POST.",
+			"calendlyScope": "Inclut les réservations dont vous êtes l’hôte. Les administrateurs de l’espace de travail reçoivent aussi les réservations des types de rendez-vous dont ils sont propriétaires."
+		},
+		"eventTypes": {
+			"label": "Types de rendez-vous",
+			"all": "Tous les types de rendez-vous",
+			"selected": "Types de rendez-vous sélectionnés",
+			"empty": "Aucun type de rendez-vous à sélectionner.",
+			"loadError": "Impossible de charger les types de rendez-vous.",
+			"unavailable": "Type de rendez-vous indisponible"
+		},
+		"preview": {
+			"title": "Aperçu du corps de la requête",
+			"description": "Exemple de données JSON envoyées dans une requête HTTP POST.",
+			"event": "Événement à prévisualiser",
+			"copy": "Copier le JSON",
+			"defaultFields": "Si aucun champ n’est sélectionné, Calnode envoie ses champs par défaut.",
+			"loadError": "Impossible de charger l’aperçu JSON."
+		},
 		"new": {
 			"toggleCancel": "Annuler",
 			"toggleOpen": "Nouveau webhook",
@@ -758,7 +782,6 @@
 		"table": {
 			"url": "URL",
 			"events": "Événements",
-			"fields": "Champs",
 			"status": "Statut",
 			"created": "Créé"
 		},
@@ -769,6 +792,7 @@
 			"delete": "Supprimer le webhook"
 		},
 		"deliveries": {
+			"loadError": "Impossible de charger les livraisons.",
 			"loading": "Chargement des envois…",
 			"empty": "Aucun envoi pour le moment pour ce webhook.",
 			"event": "Événement",
@@ -785,8 +809,9 @@
 		},
 		"validation": {
 			"url": "L'URL est obligatoire.",
-			"https": "L'URL doit commencer par https://",
-			"events": "Sélectionnez au moins un événement."
+			"https": "L’URL doit commencer par https://.",
+			"events": "Sélectionnez au moins un événement.",
+			"eventTypes": "Sélectionnez au moins un type de rendez-vous."
 		},
 		"fieldGroup": {
 			"booking": "Réservation",

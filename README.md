@@ -115,9 +115,9 @@ curl -s -X POST "$BASE/v1/bookings" -H "Authorization: Bearer $API_KEY" \
   -d '{"event_type_slug":"intro-call","start_at":"2026-06-17T21:00:00Z","name":"Alex","email":"alex@example.com","timezone":"Pacific/Auckland"}'
 ```
 
-Wire booking lifecycle events (`booking.created` / `.rescheduled` / `.cancelled`)
-to n8n / Make / your own service with HMAC-signed webhooks — all configured through
-the API, not buried in a UI.
+Send booking lifecycle events (`booking.created` / `.rescheduled` / `.cancelled`)
+to n8n, Make, or your own service with HMAC-signed webhooks. Set them up in the
+dashboard or through the API. [Webhooks and n8n setup](docs/WEBHOOKS.md)
 
 **Native MCP server.** Calnode's built-in Model Context Protocol server gives clients
 read and write access to scheduling and workspace management.

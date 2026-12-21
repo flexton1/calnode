@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,13 +24,15 @@ import (
 var ErrNotFound = errors.New("webhook: not found")
 
 type Webhook struct {
-	ID        string
-	UserID    string
-	URL       string
-	Events    []string
-	Fields    []string // payload field keys; nil means the default set
-	IsActive  bool
-	CreatedAt time.Time
+	ID           string
+	UserID       string
+	URL          string
+	Events       []string
+	Fields       []string // payload field keys; nil means the default set for CalNode
+	Format       string
+	EventTypeIDs []string // empty means all eligible event types
+	IsActive     bool
+	CreatedAt    time.Time
 }
 
 // Payload field keys (the JSON keys in a delivery's "data" object).
@@ -118,7 +121,7 @@ type Delivery struct {
 	LastAttemptedAt *string
 }
 
-// BookingPayload is the "data" object inside every webhook envelope.
+// BookingPayload carries booking data from the event producer to the webhook service.
 type BookingPayload struct {
 	ID                 string `json:"id"`
 	EventTypeSlug      string `json:"event_type_slug"`
@@ -141,6 +144,8 @@ type BookingPayload struct {
 	// set on booking.reminder only, and always sent with it whatever the webhook's field
 	// selection, since a sender that fires at 24h and 2h has to tell them apart.
 	HoursBefore int `json:"hours_before,omitempty"`
+	// Used only by the Calendly-format booking.created webhook.
+	BaseURL string `json:"-"`
 }
 
 type Service struct {
@@ -166,11 +171,33 @@ func New(db *sql.DB, encKeyHex string) (*Service, error) {
 	return s, nil
 }
 
-// Create registers a new webhook and returns the Webhook plus the plain-text
-// signing secret (shown only once; stored encrypted).
-// Create registers a webhook (fields default to the unset/original-payload set;
-// callers set field selection via Update).
+// Create registers a webhook with the original CalNode payload and default fields.
 func (s *Service) Create(ctx context.Context, userID, url string, events []string) (*Webhook, string, error) {
+	return s.CreateWithOptions(ctx, userID, url, events, Options{})
+}
+
+type Options struct {
+	Format       string
+	Fields       []string
+	EventTypeIDs []string
+}
+
+// CreateWithOptions saves a subscription and returns its signing secret once.
+func (s *Service) CreateWithOptions(ctx context.Context, userID, url string, events []string, opts Options) (*Webhook, string, error) {
+	if opts.Format == "" {
+		opts.Format = FormatCalnode
+	}
+	if opts.EventTypeIDs == nil {
+		opts.EventTypeIDs = []string{}
+	}
+	var fieldsJSON any
+	if opts.Fields != nil {
+		opts.Fields = ValidFields(opts.Fields)
+		fb, _ := json.Marshal(opts.Fields)
+		fieldsJSON = string(fb)
+	}
+	eventTypeIDsJSON, _ := json.Marshal(opts.EventTypeIDs)
+
 	rawSecret := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, rawSecret); err != nil {
 		return nil, "", fmt.Errorf("webhook: generate secret: %w", err)
@@ -189,38 +216,56 @@ func (s *Service) Create(ctx context.Context, userID, url string, events []strin
 
 	id := uid.New()
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO webhooks (id, user_id, url, events, secret_enc)
-		VALUES (?, ?, ?, ?, ?)`,
-		id, userID, url, string(eventsJSON), encSecret)
+		INSERT INTO webhooks (id, user_id, url, events, secret_enc, fields, format, event_type_ids)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, userID, url, string(eventsJSON), encSecret, fieldsJSON, opts.Format, string(eventTypeIDsJSON))
 	if err != nil {
 		return nil, "", fmt.Errorf("webhook: insert: %w", err)
 	}
 
 	wh := &Webhook{
-		ID:        id,
-		UserID:    userID,
-		URL:       url,
-		Events:    events,
-		IsActive:  true,
-		CreatedAt: time.Now().UTC(),
+		ID:           id,
+		UserID:       userID,
+		URL:          url,
+		Events:       events,
+		Fields:       opts.Fields,
+		Format:       opts.Format,
+		EventTypeIDs: opts.EventTypeIDs,
+		IsActive:     true,
+		CreatedAt:    time.Now().UTC(),
 	}
 	return wh, plainSecret, nil
 }
 
-// Update applies partial changes to a webhook owned by userID. Nil pointers are
-// left unchanged. Returns ErrNotFound if no such webhook exists for the user.
-func (s *Service) Update(ctx context.Context, userID, id string, events, fields *[]string) error {
+type Changes struct {
+	Events       *[]string
+	Fields       *[]string
+	EventTypeIDs *[]string
+}
+
+// Update applies the provided changes to a user's subscription. It returns
+// ErrNotFound when the subscription does not belong to userID.
+func (s *Service) Update(ctx context.Context, userID, id string, changes Changes) error {
 	var set []string
 	var args []any
-	if events != nil {
-		eb, _ := json.Marshal(*events)
+	if changes.Events != nil {
+		eb, _ := json.Marshal(*changes.Events)
 		set = append(set, "events = ?")
 		args = append(args, string(eb))
 	}
-	if fields != nil {
-		fb, _ := json.Marshal(ValidFields(*fields))
+	if changes.Fields != nil {
+		fb, _ := json.Marshal(ValidFields(*changes.Fields))
 		set = append(set, "fields = ?")
 		args = append(args, string(fb))
+	}
+	if changes.EventTypeIDs != nil {
+		typeIDs := *changes.EventTypeIDs
+		if typeIDs == nil {
+			typeIDs = []string{}
+		}
+		tb, _ := json.Marshal(typeIDs)
+		set = append(set, "event_type_ids = ?")
+		args = append(args, string(tb))
 	}
 	if len(set) == 0 {
 		return nil
@@ -237,10 +282,20 @@ func (s *Service) Update(ctx context.Context, userID, id string, events, fields 
 	return nil
 }
 
+// FormatForUser returns the format of an existing subscription owned by userID.
+func (s *Service) FormatForUser(ctx context.Context, userID, id string) (string, error) {
+	var format string
+	err := s.db.QueryRowContext(ctx, `SELECT format FROM webhooks WHERE id = ? AND user_id = ?`, id, userID).Scan(&format)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return format, err
+}
+
 // List returns all webhooks for a user, most recent first.
 func (s *Service) List(ctx context.Context, userID string) ([]Webhook, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, url, events, fields, is_active, created_at
+		SELECT id, url, events, fields, is_active, created_at, format, event_type_ids
 		FROM webhooks WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("webhook: list: %w", err)
@@ -250,20 +305,26 @@ func (s *Service) List(ctx context.Context, userID string) ([]Webhook, error) {
 	var out []Webhook
 	for rows.Next() {
 		var wh Webhook
-		var eventsJSON string
+		var eventsJSON, eventTypeIDsJSON string
 		var fieldsJSON sql.NullString
 		var isActive int
 		var createdAt string
-		if err := rows.Scan(&wh.ID, &wh.URL, &eventsJSON, &fieldsJSON, &isActive, &createdAt); err != nil {
+		if err := rows.Scan(&wh.ID, &wh.URL, &eventsJSON, &fieldsJSON, &isActive, &createdAt, &wh.Format, &eventTypeIDsJSON); err != nil {
 			return nil, fmt.Errorf("webhook: scan: %w", err)
 		}
 		wh.UserID = userID
 		wh.IsActive = isActive == 1
 		_ = json.Unmarshal([]byte(eventsJSON), &wh.Events)
-		if fieldsJSON.Valid && fieldsJSON.String != "" {
-			_ = json.Unmarshal([]byte(fieldsJSON.String), &wh.Fields)
-		} else {
-			wh.Fields = defaultFields // surface the effective set for unconfigured webhooks
+		if err := json.Unmarshal([]byte(eventTypeIDsJSON), &wh.EventTypeIDs); err != nil {
+			return nil, fmt.Errorf("webhook: decode event type filters: %w", err)
+		}
+		if wh.Format == FormatCalnode {
+			if fieldsJSON.Valid && fieldsJSON.String != "" {
+				_ = json.Unmarshal([]byte(fieldsJSON.String), &wh.Fields)
+			}
+			if len(wh.Fields) == 0 {
+				wh.Fields = defaultFields
+			}
 		}
 		if t, err := time.Parse(time.RFC3339Nano, createdAt); err == nil {
 			wh.CreatedAt = t
@@ -292,50 +353,111 @@ type enrichedBooking struct {
 	core                                    BookingPayload
 	eventTypeName                           string
 	hostName, hostEmail                     string
+	attendeeID                              string
 	attendeeName, attendeeEmail, attendeeTZ string
-	answers                                 []map[string]string
+	answers                                 []calendlyAnswer
+	locationType, updatedAt                 string
+	seatLimit                               int
+	hosts                                   []bookingHost
+	guestEmails                             []string
 	// inviteDelivery is who sent the booker's invite (calendar, calnode or none), read
 	// from the booking row so every event carries it without each caller passing it.
 	inviteDelivery string
 }
 
-// enrich loads the data not carried in BookingPayload (host name/email, event-type
-// name, attendee identity, intake answers, invite delivery) from the booking row. Best-effort: any
-// query failure simply leaves those fields empty. Queries are drained sequentially,
-// safe on the single-connection pool, and run before Enqueue opens its tx.
-func (s *Service) enrich(ctx context.Context, p BookingPayload) enrichedBooking {
-	bd := enrichedBooking{core: p, answers: []map[string]string{}}
+// enrich loads the fields shared by both formats. Native deliveries can still use
+// the fields that were loaded when enrichment fails.
+func enrich(ctx context.Context, tx *sql.Tx, p BookingPayload) (enrichedBooking, error) {
+	bd := enrichedBooking{core: p}
 	if p.ID == "" {
-		return bd
+		return bd, nil
 	}
-	_ = s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(et.name,''), COALESCE(u.name,''), COALESCE(u.email,''), b.invite_delivery
+	bookingErr := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(et.name,''), COALESCE(u.name,''), COALESCE(u.email,''), b.invite_delivery,
+		       COALESCE(b.location_type, ''), b.updated_at, et.seat_limit
 		FROM bookings b
 		JOIN event_types et ON et.id = b.event_type_id
 		JOIN users u ON u.id = b.host_id
-		WHERE b.id = ?`, p.ID).Scan(&bd.eventTypeName, &bd.hostName, &bd.hostEmail, &bd.inviteDelivery)
+		WHERE b.id = ?`, p.ID).Scan(&bd.eventTypeName, &bd.hostName, &bd.hostEmail, &bd.inviteDelivery,
+		&bd.locationType, &bd.updatedAt, &bd.seatLimit)
 
-	_ = s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(name,''), COALESCE(email,''), COALESCE(iana_timezone,'')
+	attendeeErr := tx.QueryRowContext(ctx, `
+		SELECT id, name, email, iana_timezone
 		FROM booking_attendees WHERE booking_id = ? AND is_organizer = 1`, p.ID).
-		Scan(&bd.attendeeName, &bd.attendeeEmail, &bd.attendeeTZ)
+		Scan(&bd.attendeeID, &bd.attendeeName, &bd.attendeeEmail, &bd.attendeeTZ)
 
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT q.label, ba.value
+	answersErr := loadBookingAnswers(ctx, tx, &bd)
+	return bd, errors.Join(bookingErr, attendeeErr, answersErr)
+}
+
+func loadBookingAnswers(ctx context.Context, tx *sql.Tx, bd *enrichedBooking) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT q.label, ba.value, q.position
 		FROM booking_answers ba
 		JOIN event_type_questions q ON q.id = ba.question_id
 		WHERE ba.booking_id = ?
-		ORDER BY q.position`, p.ID)
-	if err == nil {
-		for rows.Next() {
-			var label, value string
-			if err := rows.Scan(&label, &value); err == nil {
-				bd.answers = append(bd.answers, map[string]string{"question": label, "answer": value})
-			}
-		}
-		rows.Close() // #nosec G104 -- rows already fully consumed above; nothing actionable on close error
+		ORDER BY q.position, q.id`, bd.core.ID)
+	if err != nil {
+		return err
 	}
-	return bd
+	defer rows.Close()
+	for rows.Next() {
+		var answer calendlyAnswer
+		if err := rows.Scan(&answer.Question, &answer.Answer, &answer.Position); err != nil {
+			return err
+		}
+		bd.answers = append(bd.answers, answer)
+	}
+	return rows.Err()
+}
+
+type bookingHost struct {
+	id, name, email string
+}
+
+func enrichCalendly(ctx context.Context, tx *sql.Tx, bd *enrichedBooking) error {
+	// Include the primary host even for bookings created before booking_hosts.
+	rows, err := tx.QueryContext(ctx, `
+		WITH booked AS (
+			SELECT id, host_id FROM bookings WHERE id = ?
+		), seats AS (
+			SELECT host_id AS user_id FROM booked
+			UNION
+			SELECT bh.user_id FROM booking_hosts bh JOIN booked b ON b.id = bh.booking_id
+		)
+		SELECT u.id, u.name, u.email
+		FROM seats JOIN users u ON u.id = seats.user_id
+		ORDER BY (u.id = (SELECT host_id FROM booked)) DESC, u.name, u.id`, bd.core.ID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var host bookingHost
+		if err := rows.Scan(&host.id, &host.name, &host.email); err != nil {
+			rows.Close() // #nosec G104 -- returning the scan error
+			return err
+		}
+		bd.hosts = append(bd.hosts, host)
+	}
+	rows.Close() // #nosec G104 -- rows.Err reports errors during iteration
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	guests, err := tx.QueryContext(ctx, `
+		SELECT email FROM booking_attendees WHERE booking_id = ? AND is_organizer = 0 ORDER BY id`, bd.core.ID)
+	if err != nil {
+		return err
+	}
+	defer guests.Close()
+	for guests.Next() {
+		var email string
+		if err := guests.Scan(&email); err != nil {
+			return err
+		}
+		bd.guestEmails = append(bd.guestEmails, email)
+	}
+	return guests.Err()
 }
 
 // buildData renders the "data" object containing only the requested field keys.
@@ -356,7 +478,6 @@ func buildData(bd enrichedBooking, fields []string) map[string]any {
 		FieldAttendeeName:  bd.attendeeName,
 		FieldAttendeeEmail: bd.attendeeEmail,
 		FieldAttendeeTZ:    bd.attendeeTZ,
-		FieldAnswers:       bd.answers,
 	}
 	omitEmpty := map[string]string{
 		FieldLocation:        bd.core.LocationValue,
@@ -370,7 +491,13 @@ func buildData(bd enrichedBooking, fields []string) map[string]any {
 	}
 	out := make(map[string]any, len(fields))
 	for _, f := range fields {
-		if v, ok := always[f]; ok {
+		if f == FieldAnswers {
+			answers := make([]map[string]string, 0, len(bd.answers))
+			for _, answer := range bd.answers {
+				answers = append(answers, map[string]string{"question": answer.Question, "answer": answer.Answer})
+			}
+			out[f] = answers
+		} else if v, ok := always[f]; ok {
 			out[f] = v
 		} else if v, ok := omitEmpty[f]; ok && v != "" {
 			out[f] = v
@@ -384,7 +511,7 @@ func buildData(bd enrichedBooking, fields []string) map[string]any {
 	return out
 }
 
-// Enqueue finds all active webhooks for p.HostID that subscribe to event,
+// Enqueue finds active webhooks that subscribe to the booking and event,
 // and creates a webhook_deliveries + jobs row pair for each. Failures are
 // soft-errors (caller logs; a booking is already committed).
 func (s *Service) Enqueue(ctx context.Context, event string, p BookingPayload) error {
@@ -393,7 +520,7 @@ func (s *Service) Enqueue(ctx context.Context, event string, p BookingPayload) e
 
 // EnqueueOnce is Enqueue for an event that a retried job may raise more than once.
 // Each delivery's ID is derived from the webhook ID and key instead of being random, and
-// is inserted with INSERT OR IGNORE, so a second call with the same key creates neither
+// is inserted with ON CONFLICT DO NOTHING, so a second call with the same key creates neither
 // a delivery nor a job for a webhook that already has one. The ID is also what receivers
 // see in X-Calnode-Delivery, so it stays stable for them too.
 func (s *Service) EnqueueOnce(ctx context.Context, event string, p BookingPayload, key string) error {
@@ -413,80 +540,108 @@ func deliveryIDFor(webhookID, key string) string {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func (s *Service) enqueue(ctx context.Context, event string, p BookingPayload, key string) error {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, events, fields FROM webhooks
-		WHERE user_id = ? AND is_active = 1`, p.HostID)
-	if err != nil {
-		return fmt.Errorf("webhook: list for enqueue: %w", err)
-	}
+type deliveryTarget struct {
+	id, ownerID, format string
+	fields              []string
+	includeAnswers      bool
+}
 
-	type wrow struct {
-		id     string
-		fields []string // nil = default set
+// The booking and subscription owner joins are shared by enqueue and delivery.
+const calendlyBookingAccess = `(wh.user_id = b.host_id
+	OR (u.is_admin = 1 AND wh.user_id = et.user_id)
+	OR EXISTS (SELECT 1 FROM booking_hosts bh WHERE bh.booking_id = b.id AND bh.user_id = wh.user_id))`
+
+const calendlyAnswersAccess = `(wh.user_id = b.host_id OR u.is_admin = 1 OR et.answers_in_host_email = 1)`
+
+func deliveryTargets(ctx context.Context, tx *sql.Tx, event string, p BookingPayload) ([]deliveryTarget, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT wh.id, wh.user_id, wh.format, wh.events, wh.fields, wh.event_type_ids,
+		       COALESCE(b.event_type_id, ''), COALESCE(`+calendlyAnswersAccess+`, 0)
+		FROM webhooks wh
+		JOIN users u ON u.id = wh.user_id
+		LEFT JOIN bookings b ON b.id = ?
+		LEFT JOIN event_types et ON et.id = b.event_type_id
+		WHERE wh.is_active = 1 AND u.archived_at IS NULL AND (
+			(wh.format = ? AND wh.user_id = ?)
+			OR (wh.format = ? AND ? = ? AND `+calendlyBookingAccess+`)
+		)`, p.ID, FormatCalnode, p.HostID, FormatCalendly, event, EventBookingCreated)
+	if err != nil {
+		return nil, fmt.Errorf("webhook: list for enqueue: %w", err)
 	}
-	var matching []wrow
+	defer rows.Close()
+
+	var matching []deliveryTarget
 	for rows.Next() {
-		var id, eventsJSON string
+		var target deliveryTarget
+		var eventsJSON, eventTypeIDsJSON, eventTypeID string
 		var fieldsJSON sql.NullString
-		if err := rows.Scan(&id, &eventsJSON, &fieldsJSON); err != nil {
-			rows.Close() // #nosec G104 -- already returning the scan error; nothing more actionable
-			return fmt.Errorf("webhook: scan: %w", err)
+		if err := rows.Scan(&target.id, &target.ownerID, &target.format, &eventsJSON, &fieldsJSON,
+			&eventTypeIDsJSON, &eventTypeID, &target.includeAnswers); err != nil {
+			return nil, fmt.Errorf("webhook: scan: %w", err)
 		}
 		var events []string
-		_ = json.Unmarshal([]byte(eventsJSON), &events)
-		subscribed := false
-		for _, e := range events {
-			if e == event {
-				subscribed = true
-				break
-			}
-		}
-		if !subscribed {
+		if err := json.Unmarshal([]byte(eventsJSON), &events); err != nil || !slices.Contains(events, event) {
 			continue
 		}
-		var fields []string
-		if fieldsJSON.Valid && fieldsJSON.String != "" {
-			_ = json.Unmarshal([]byte(fieldsJSON.String), &fields)
+		var eventTypeIDs []string
+		if err := json.Unmarshal([]byte(eventTypeIDsJSON), &eventTypeIDs); err != nil || eventTypeIDs == nil {
+			continue
 		}
-		matching = append(matching, wrow{id: id, fields: fields})
+		if len(eventTypeIDs) > 0 && (eventTypeID == "" || !slices.Contains(eventTypeIDs, eventTypeID)) {
+			continue
+		}
+		if fieldsJSON.Valid && fieldsJSON.String != "" {
+			_ = json.Unmarshal([]byte(fieldsJSON.String), &target.fields)
+		}
+		matching = append(matching, target)
 	}
-	rows.Close() // #nosec G104 -- rows already fully consumed above; nothing actionable on close error
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(matching) == 0 {
-		return nil
-	}
+	return matching, rows.Err()
+}
 
-	// Gather all available data once; each webhook gets its own field-filtered copy.
-	bd := s.enrich(ctx, p)
-	createdAt := time.Now().UTC().Format(time.RFC3339)
-
-	// booking_id is a nullable FK; use NULL when empty so callers without a real
-	// bookings row don't violate the constraint.
-	var bookingIDArg interface{}
-	if p.ID != "" {
-		bookingIDArg = p.ID
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
+func (s *Service) enqueue(ctx context.Context, event string, p BookingPayload, key string) error {
+	// Read the recipients and booking in the same transaction as the queue writes.
+	// A concurrent deletion or ownership change cannot invalidate a selected target.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("webhook: begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	matching, err := deliveryTargets(ctx, tx, event, p)
+	if err != nil || len(matching) == 0 {
+		return err
+	}
+
+	bd, enrichErr := enrich(ctx, tx, p)
+	isCalendly := func(target deliveryTarget) bool { return target.format == FormatCalendly }
+	var calendlyErr error
+	if slices.ContainsFunc(matching, isCalendly) {
+		if enrichErr == nil {
+			enrichErr = enrichCalendly(ctx, tx, &bd)
+		}
+		if enrichErr != nil {
+			calendlyErr = fmt.Errorf("webhook: load Calendly booking data: %w", enrichErr)
+			matching = slices.DeleteFunc(matching, isCalendly)
+			if len(matching) == 0 {
+				return calendlyErr
+			}
+		}
+	}
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+
+	// booking_id is a nullable FK; use NULL when empty so callers without a real
+	// bookings row don't violate the constraint.
+	var bookingIDArg any
+	if p.ID != "" {
+		bookingIDArg = p.ID
+	}
+
 	for _, wh := range matching {
-		fieldset := wh.fields
-		if len(fieldset) == 0 {
-			fieldset = defaultFields
+		data := bd
+		if wh.format == FormatCalendly && !wh.includeAnswers {
+			data.answers = nil
 		}
-		envelope := map[string]any{
-			"event":      event,
-			"created_at": createdAt,
-			"data":       buildData(bd, fieldset),
-		}
+		deliveryEvent, envelope := renderPayload(wh.format, event, createdAt, wh.ownerID, data, wh.fields)
 		payloadBytes, err := json.Marshal(envelope)
 		if err != nil {
 			return fmt.Errorf("webhook: marshal payload: %w", err)
@@ -497,26 +652,67 @@ func (s *Service) enqueue(ctx context.Context, event string, p BookingPayload, k
 			VALUES (?, ?, ?, ?, ?, 'pending')`
 		if key != "" {
 			deliveryID = deliveryIDFor(wh.id, key)
-			insert = `INSERT OR IGNORE INTO webhook_deliveries (id, webhook_id, booking_id, event, payload, status)
-			VALUES (?, ?, ?, ?, ?, 'pending')`
+			insert += " ON CONFLICT (id) DO NOTHING"
 		}
 		jobID := uid.New()
-		res, err := tx.ExecContext(ctx, insert, deliveryID, wh.id, bookingIDArg, event, string(payloadBytes))
+		res, err := tx.ExecContext(ctx, insert, deliveryID, wh.id, bookingIDArg, deliveryEvent, string(payloadBytes))
 		if err != nil {
 			return fmt.Errorf("webhook: insert delivery: %w", err)
 		}
-		if n, err := res.RowsAffected(); err == nil && n == 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("webhook: count inserted deliveries: %w", err)
+		}
+		if n == 0 {
 			continue // EnqueueOnce: this webhook already has the delivery for key
 		}
 		jobPayload, _ := json.Marshal(map[string]string{"webhook_delivery_id": deliveryID})
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO jobs (id, type, payload, run_at)
 			VALUES (?, 'webhook.deliver', ?, ?)`,
-			jobID, string(jobPayload), now); err != nil {
+			jobID, string(jobPayload), createdAt); err != nil {
 			return fmt.Errorf("webhook: insert job: %w", err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return calendlyErr
+}
+
+type PendingDelivery struct {
+	Payload         string
+	Event           string
+	URL             string
+	EncryptedSecret string
+	CanSend         bool
+}
+
+// GetPendingDelivery rechecks access before the worker sends a queued payload.
+// A missing or terminal delivery returns nil.
+func (s *Service) GetPendingDelivery(ctx context.Context, id string) (*PendingDelivery, error) {
+	var d PendingDelivery
+	err := s.db.QueryRowContext(ctx, `
+		SELECT d.payload, d.event, wh.url, wh.secret_enc,
+		       wh.is_active = 1 AND u.archived_at IS NULL AND
+		       (wh.format <> ? OR (
+		          b.id IS NOT NULL AND `+calendlyBookingAccess+` AND
+		          (`+calendlyAnswersAccess+` OR COALESCE(json_array_length(d.payload, '$.payload.questions_and_answers'), -1) = 0)
+		       ))
+		FROM webhook_deliveries d
+		JOIN webhooks wh ON wh.id = d.webhook_id
+		JOIN users u ON u.id = wh.user_id
+		LEFT JOIN bookings b ON b.id = d.booking_id
+		LEFT JOIN event_types et ON et.id = b.event_type_id
+		WHERE d.id = ? AND d.status = 'pending'`, FormatCalendly, id).
+		Scan(&d.Payload, &d.Event, &d.URL, &d.EncryptedSecret, &d.CanSend)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("webhook: fetch pending delivery: %w", err)
+	}
+	return &d, nil
 }
 
 // ListDeliveries returns the 50 most recent deliveries for a webhook.

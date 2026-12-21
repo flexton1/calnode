@@ -738,6 +738,30 @@
 		"headTitle": "Webhooks — Calnode",
 		"title": "Webhooks",
 		"subtitle": "Receive real-time notifications for booking events.",
+		"editTitle": "Edit webhook",
+		"format": {
+			"label": "Payload format",
+			"calnode": "Calnode",
+			"calendly": "Calendly",
+			"calendlyHelp": "Sends invitee.created when a booking is confirmed. This includes invitee details and intake answers. In n8n, use a POST Webhook trigger.",
+			"calendlyScope": "Includes bookings you host. Workspace admins also receive bookings for event types they own."
+		},
+		"eventTypes": {
+			"label": "Event types",
+			"all": "All event types",
+			"selected": "Selected event types",
+			"empty": "There are no event types to select.",
+			"loadError": "Could not load event types.",
+			"unavailable": "Unavailable event type"
+		},
+		"preview": {
+			"title": "Request body preview",
+			"description": "Example JSON sent in an HTTP POST.",
+			"defaultFields": "Calnode sends its default fields when no fields are selected.",
+			"event": "Preview event",
+			"copy": "Copy JSON",
+			"loadError": "Could not load the JSON preview."
+		},
 		"new": {
 			"toggleCancel": "Cancel",
 			"toggleOpen": "New webhook",
@@ -758,7 +782,6 @@
 		"table": {
 			"url": "URL",
 			"events": "Events",
-			"fields": "Fields",
 			"status": "Status",
 			"created": "Created"
 		},
@@ -770,6 +793,7 @@
 		},
 		"deliveries": {
 			"loading": "Loading deliveries…",
+			"loadError": "Could not load deliveries.",
 			"empty": "No deliveries yet for this webhook.",
 			"event": "Event",
 			"http": "HTTP",
@@ -785,8 +809,9 @@
 		},
 		"validation": {
 			"url": "URL is required.",
-			"https": "URL must start with https://",
-			"events": "Select at least one event."
+			"https": "URL must start with https://.",
+			"events": "Select at least one event.",
+			"eventTypes": "Select at least one event type."
 		},
 		"fieldGroup": {
 			"booking": "Booking",

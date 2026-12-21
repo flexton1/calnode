@@ -153,11 +153,15 @@ export type OAuthConnection = {
 	expires_at: string;
 };
 
+export type WebhookFormat = 'calnode' | 'calendly';
+
 export type Webhook = {
 	id: string;
 	url: string;
 	events: string[];
 	fields?: string[];
+	format?: WebhookFormat;
+	event_type_ids?: string[];
 	is_active: boolean;
 	created_at: string;
 };

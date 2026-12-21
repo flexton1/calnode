@@ -16,7 +16,7 @@ import (
 )
 
 var validWebhookEvents = []string{
-	"booking.created", "booking.cancelled", "booking.rescheduled", "booking.rsvp", "booking.reminder",
+	webhook.EventBookingCreated, "booking.cancelled", "booking.rescheduled", "booking.rsvp", "booking.reminder",
 	"recording.completed", "transcript.ready", "notes.ready",
 }
 
@@ -25,9 +25,11 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
 	var req struct {
-		URL    string   `json:"url"`
-		Events []string `json:"events"`
-		Fields []string `json:"fields"` // optional payload field selection; nil = default set
+		URL          string   `json:"url"`
+		Events       []string `json:"events"`
+		Fields       []string `json:"fields"`
+		Format       string   `json:"format"`
+		EventTypeIDs []string `json:"event_type_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -42,85 +44,203 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "url must be a valid http or https URL")
 		return
 	}
+	format, err := webhookFormat(req.Format)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if format == webhook.FormatCalendly {
+		if u.Scheme != "https" {
+			h.writeError(w, http.StatusBadRequest, "Calendly-format webhooks require an HTTPS URL")
+			return
+		}
+		if req.Events == nil {
+			req.Events = []string{webhook.EventBookingCreated}
+		}
+	}
+	if err := validateWebhookPayload(format, req.Events, req.Fields != nil); err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := validateWebhookURL(r.Context(), u, h.webhookAllowedCIDRs); err != nil {
 		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(req.Events) == 0 {
-		h.writeError(w, http.StatusBadRequest, "events must not be empty")
+	if !h.validateWebhookEventTypes(w, r, user.ID, req.EventTypeIDs) {
 		return
 	}
-	for _, e := range req.Events {
-		if !slices.Contains(validWebhookEvents, e) {
-			h.writeError(w, http.StatusBadRequest, "unknown event: "+e)
-			return
-		}
-	}
 
-	wh, secret, err := h.webhookSvc.Create(r.Context(), user.ID, req.URL, req.Events)
+	wh, secret, err := h.webhookSvc.CreateWithOptions(r.Context(), user.ID, req.URL, req.Events, webhook.Options{
+		Format:       format,
+		Fields:       req.Fields,
+		EventTypeIDs: req.EventTypeIDs,
+	})
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "create webhook", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// Apply the field selection (if any) as a follow-up update so Create keeps its
-	// stable signature; unknown keys are filtered out.
-	if req.Fields != nil {
-		if err := h.webhookSvc.Update(r.Context(), user.ID, wh.ID, nil, &req.Fields); err != nil {
-			h.logger.ErrorContext(r.Context(), "create webhook: set fields", "error", err)
-		} else {
-			wh.Fields = webhook.ValidFields(req.Fields)
-		}
-	}
-
-	h.writeJSON(w, http.StatusCreated, map[string]any{
-		"id":         wh.ID,
-		"url":        wh.URL,
-		"events":     wh.Events,
-		"fields":     wh.Fields,
-		"secret":     secret,
-		"is_active":  wh.IsActive,
-		"created_at": wh.CreatedAt.UTC().Format(time.RFC3339),
-	})
+	out := webhookJSON(*wh)
+	out["secret"] = secret
+	h.writeJSON(w, http.StatusCreated, out)
 }
 
-// PatchWebhook handles PATCH /v1/webhooks/{id} — update events and/or the payload
-// field selection of an existing webhook.
+// PatchWebhook updates the subscription and payload field selection of a webhook.
 func (h *Handler) PatchWebhook(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	id := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
 	var req struct {
-		Events *[]string `json:"events"`
-		Fields *[]string `json:"fields"`
+		Events       *[]string `json:"events"`
+		Fields       *[]string `json:"fields"`
+		EventTypeIDs *[]string `json:"event_type_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if req.Events != nil {
-		if len(*req.Events) == 0 {
-			h.writeError(w, http.StatusBadRequest, "events must not be empty")
-			return
+	format, err := h.webhookSvc.FormatForUser(r.Context(), user.ID, id)
+	if err != nil {
+		h.writeWebhookUpdateError(w, r, err)
+		return
+	}
+	if req.Events != nil || req.Fields != nil {
+		events := []string{webhook.EventBookingCreated}
+		if req.Events != nil {
+			events = *req.Events
 		}
-		for _, e := range *req.Events {
-			if !slices.Contains(validWebhookEvents, e) {
-				h.writeError(w, http.StatusBadRequest, "unknown event: "+e)
-				return
-			}
+		if err := validateWebhookPayload(format, events, req.Fields != nil); err != nil {
+			h.writeError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 	}
-	if err := h.webhookSvc.Update(r.Context(), user.ID, id, req.Events, req.Fields); err != nil {
-		if errors.Is(err, webhook.ErrNotFound) {
-			h.writeError(w, http.StatusNotFound, "webhook not found")
-			return
-		}
-		h.logger.ErrorContext(r.Context(), "update webhook", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
+	if req.EventTypeIDs != nil && !h.validateWebhookEventTypes(w, r, user.ID, *req.EventTypeIDs) {
+		return
+	}
+	if err := h.webhookSvc.Update(r.Context(), user.ID, id, webhook.Changes{
+		Events:       req.Events,
+		Fields:       req.Fields,
+		EventTypeIDs: req.EventTypeIDs,
+	}); err != nil {
+		h.writeWebhookUpdateError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) writeWebhookUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, webhook.ErrNotFound) {
+		h.writeError(w, http.StatusNotFound, "webhook not found")
+		return
+	}
+	h.logger.ErrorContext(r.Context(), "update webhook", "error", err)
+	h.writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+func webhookFormat(format string) (string, error) {
+	switch format {
+	case "", webhook.FormatCalnode:
+		return webhook.FormatCalnode, nil
+	case webhook.FormatCalendly:
+		return webhook.FormatCalendly, nil
+	default:
+		return "", errors.New("format must be calnode or calendly")
+	}
+}
+
+func validateWebhookPayload(format string, events []string, hasFields bool) error {
+	if len(events) == 0 {
+		return errors.New("events must not be empty")
+	}
+	if format == webhook.FormatCalendly {
+		if len(events) != 1 || events[0] != webhook.EventBookingCreated {
+			return errors.New("Calendly-format webhooks support booking.created only")
+		}
+		if hasFields {
+			return errors.New("Calendly-format webhooks use a fixed set of payload fields")
+		}
+		return nil
+	}
+	for _, event := range events {
+		if !slices.Contains(validWebhookEvents, event) {
+			return fmt.Errorf("unknown event: %s", event)
+		}
+	}
+	return nil
+}
+
+// validateWebhookEventTypes uses the same ownership and host scope as the event types list.
+func (h *Handler) validateWebhookEventTypes(w http.ResponseWriter, r *http.Request, userID string, ids []string) bool {
+	if len(ids) == 0 {
+		return true
+	}
+	pending := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		pending[id] = struct{}{}
+	}
+	if err := h.checkWebhookEventTypes(r.Context(), userID, pending); err != nil {
+		h.logger.ErrorContext(r.Context(), "validate webhook event types", "error", err)
+		h.writeError(w, http.StatusInternalServerError, "internal error")
+		return false
+	}
+	if len(pending) != 0 {
+		h.writeError(w, http.StatusBadRequest, "event_type_ids must reference event types you own or host")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) checkWebhookEventTypes(ctx context.Context, userID string, pending map[string]struct{}) error {
+	rows, err := h.db.QueryContext(ctx, "SELECT id FROM event_types WHERE "+eventTypeOwnedOrHosted, userID, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		delete(pending, id)
+	}
+	return rows.Err()
+}
+
+// PreviewWebhook returns a sample request body using the delivery serializer.
+func (h *Handler) PreviewWebhook(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	var req struct {
+		Format string   `json:"format"`
+		Event  string   `json:"event"`
+		Fields []string `json:"fields"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	format, err := webhookFormat(req.Format)
+	if err == nil {
+		err = validateWebhookPayload(format, []string{req.Event}, req.Fields != nil)
+	}
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.writeJSON(w, http.StatusOK, webhook.SamplePayload(format, req.Event, req.Fields))
+}
+
+func webhookJSON(wh webhook.Webhook) map[string]any {
+	return map[string]any{
+		"id":             wh.ID,
+		"url":            wh.URL,
+		"events":         wh.Events,
+		"fields":         wh.Fields,
+		"format":         wh.Format,
+		"event_type_ids": wh.EventTypeIDs,
+		"is_active":      wh.IsActive,
+		"created_at":     wh.CreatedAt.UTC().Format(time.RFC3339),
+	}
 }
 
 func (h *Handler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
@@ -135,14 +255,7 @@ func (h *Handler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]map[string]any, len(webhooks))
 	for i, wh := range webhooks {
-		items[i] = map[string]any{
-			"id":         wh.ID,
-			"url":        wh.URL,
-			"events":     wh.Events,
-			"fields":     wh.Fields,
-			"is_active":  wh.IsActive,
-			"created_at": wh.CreatedAt.UTC().Format(time.RFC3339),
-		}
+		items[i] = webhookJSON(wh)
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

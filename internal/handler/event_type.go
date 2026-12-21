@@ -213,6 +213,8 @@ const etOwnerColumns = `, user_id,
 	(SELECT email FROM users WHERE id = event_types.user_id) AS owner_email,
 	(archived_at IS NOT NULL) AS archived`
 
+const eventTypeOwnedOrHosted = `user_id = ? OR id IN (SELECT event_type_id FROM event_type_hosts WHERE user_id = ?)`
+
 // listEventTypesQuery returns every event type the user owns OR is an assigned
 // host on (the owner is also seeded into event_type_hosts, so ownership is keyed on
 // event_types.user_id, not host membership). The first parameter widens it to every
@@ -220,16 +222,14 @@ const etOwnerColumns = `, user_id,
 // ?scope=all.
 const listEventTypesQuery = "SELECT " + etColumns + etOwnerColumns + `
 FROM event_types
-WHERE ? = 1
-   OR user_id = ?
-   OR id IN (SELECT event_type_id FROM event_type_hosts WHERE user_id = ?)
+WHERE ? = 1 OR ` + eventTypeOwnedOrHosted + `
 ORDER BY created_at`
 
 // getEventTypeQuery fetches one event type by slug if the user owns it, hosts it, or
 // is an admin (the first parameter), with the owner's id, name and email.
 const getEventTypeQuery = "SELECT " + etColumns + etOwnerColumns + `
 FROM event_types
-WHERE slug = ? AND (? = 1 OR user_id = ? OR id IN (SELECT event_type_id FROM event_type_hosts WHERE user_id = ?))`
+WHERE slug = ? AND (? = 1 OR ` + eventTypeOwnedOrHosted + `)`
 
 // scanEventTypeWithOwner scans a row of listEventTypesQuery or getEventTypeQuery and
 // fills the fields that describe the event type relative to the caller.
