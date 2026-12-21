@@ -1,5 +1,20 @@
 # Calnode
 
+## Update the server from source
+
+Run this from your local terminal after pushing your changes to `origin/main`.
+
+```sh
+cd /opt/calnode && git pull --ff-only && docker build --no-cache -t calnode:local . && cd /opt/calnode-stack && docker compose up -d --no-deps --force-recreate --pull never --wait --wait-timeout 120 calnode
+```
+
+The command rebuilds the frontend and backend from scratch, then recreates only
+Calnode and waits for its health check. The existing Compose stack reuses the
+database and app data in `/opt/calnode-stack/data/calnode` and loads its existing
+configuration. Expect a brief interruption while Calnode restarts.
+
+---
+
 **A lean, self-hostable scheduling engine that lives in your AI stack.**
 
 Calnode is a Calendly-style booking app — with **first-party video meetings,
