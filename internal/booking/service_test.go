@@ -86,6 +86,32 @@ func TestCreate_success(t *testing.T) {
 	}
 }
 
+func TestReassignHostReportsOnlyActualChanges(t *testing.T) {
+	database := newTestDB(t)
+	svc := booking.New(database)
+	originalHost := seedHost(t, database)
+	newHost := seedHost(t, database)
+	created, err := svc.Create(t.Context(), booking.CreateParams{
+		EventTypeID: seedEventType(t, database, originalHost),
+		HostIDs:     []string{originalHost},
+		StartAt:     slot(9, 0),
+		EndAt:       slot(9, 30),
+		Organizer:   booking.Attendee{Name: "Alice", Email: "alice@example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantChanged := range []bool{true, false} {
+		updated, changed, err := svc.ReassignHost(t.Context(), created.ID, newHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed != wantChanged || updated.HostID != newHost {
+			t.Fatalf("ReassignHost = %s, changed %t; want %s, changed %t", updated.HostID, changed, newHost, wantChanged)
+		}
+	}
+}
+
 func TestCreate_doubleBooked_exactStart(t *testing.T) {
 	database := newTestDB(t)
 	svc := booking.New(database)

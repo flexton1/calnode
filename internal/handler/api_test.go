@@ -144,7 +144,8 @@ func seedFullAvailability(t *testing.T, h *handler.Handler, apiKey string) {
 		req := authReq(http.MethodPost, "/v1/availability-rules", body, apiKey)
 		rec := httptest.NewRecorder()
 		h.RequireAuth(h.CreateAvailabilityRule)(rec, req)
-		if rec.Code != http.StatusCreated {
+		// Several event types in one workspace share the same global schedule.
+		if rec.Code != http.StatusCreated && rec.Code != http.StatusConflict {
 			t.Fatalf("seed availability day %d: %d — %s", day, rec.Code, rec.Body.String())
 		}
 	}

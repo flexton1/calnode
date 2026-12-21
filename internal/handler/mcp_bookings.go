@@ -25,7 +25,8 @@ func (h *Handler) registerMCPBookingManagementTools(s *mcp.Server) {
 
 	addMCPManagementTool[mcpReassignBookingIn, bookingJSON](h, s, &mcp.Tool{
 		Name:        "reassign_booking",
-		Description: "Change the primary host of a booking to another active workspace member. Rejects overlapping bookings for the new host, updates calendar events, and sends notifications. Requires a workspace owner or admin.",
+		Description: "Change the primary host of a booking to another active workspace member. Rejects overlapping bookings for the new host, updates calendar events, and sends notifications. Repeating the call with the current host has no additional effect. Requires a workspace owner or admin.",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
 	}, http.MethodPost, h.ReassignBooking, func(in mcpReassignBookingIn) mcpManagementRequest {
 		return mcpManagementRequest{
 			pathValues: map[string]string{"id": in.BookingID},

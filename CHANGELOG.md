@@ -13,6 +13,10 @@ exact tag (`ghcr.io/calnode/calnode:0.1.0`) if you need stability between upgrad
 
 ### Upgrading
 
+- **MCP workspace management.** Connected clients can manage event types, booking links,
+  availability, invitations, teams, and bookings within their existing Calnode roles.
+  Existing OAuth connections must reconnect to approve access to management tools.
+
 - **API break: `is_public` is gone.** Event types now expose `visibility`
   (`public` | `unlisted` | `private`) instead of the `is_public` boolean, in both REST and
   MCP payloads. An external client reading `is_public` will get `undefined` and must

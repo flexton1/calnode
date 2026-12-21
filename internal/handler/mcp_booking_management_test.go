@@ -38,12 +38,32 @@ func TestMCPBookingManagementOverHTTP(t *testing.T) {
 		t.Fatalf("get_booking_answers = %+v", answers)
 	}
 	updated := callMCPManagementTool[bookingJSON](t, owner, "reassign_booking", reassignArgs)
-	if updated.ID != bookingID || updated.HostID != f.memberID || f.hostOf(t, bookingID) != f.memberID {
+	if updated.ID != bookingID || updated.EventTypeSlug != skipAvailabilitySlug || updated.HostID != f.memberID || f.hostOf(t, bookingID) != f.memberID {
 		t.Fatalf("reassign_booking = %+v; want booking %q moved to %q", updated, bookingID, f.memberID)
+	}
+	if repeated := callMCPManagementTool[bookingJSON](t, owner, "reassign_booking", reassignArgs); repeated.UpdatedAt != updated.UpdatedAt || repeated.HostID != updated.HostID {
+		t.Fatalf("repeating a host assignment changed the booking: before %+v, after %+v", updated, repeated)
 	}
 	requireMCPManagementToolError(t, owner, "get_booking_answers", bookingArgs, "booking not found")
 	if got := callMCPManagementTool[mcpBookingAnswersOut](t, member, "get_booking_answers", bookingArgs); len(got.Items) != 1 {
 		t.Fatalf("get_booking_answers after reassignment = %+v", got)
+	}
+}
+
+func TestMCPReschedulePreservesBookedDuration(t *testing.T) {
+	f := newSkipAvailabilityFixture(t)
+	bookingID := f.mustCreate(t, f.ownerCtx, f.at(10, 0), "attendee@example.com", false)
+	owner := f.mcpOverHTTP(t)(f.issueAPIKey(t, f.ownerID))
+	callMCPManagementTool[mcpManagedEventType](t, owner, "update_event_type", map[string]any{
+		"event_type_id":    skipAvailabilitySlug,
+		"duration_minutes": 60,
+	})
+	newStart := f.at(11, 0)
+	updated := callMCPManagementTool[bookingJSON](t, owner, "reschedule_booking", map[string]any{
+		"booking_id": bookingID, "new_slot_start": newStart.Format(time.RFC3339),
+	})
+	if want := newStart.Add(30 * time.Minute).Format(time.RFC3339); updated.EndAt != want {
+		t.Fatalf("rescheduled booking ends at %s, want %s based on the original 30-minute appointment", updated.EndAt, want)
 	}
 }
 
