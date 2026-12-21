@@ -11,6 +11,8 @@
 	import { buttonVariants } from '$lib/components/ui/button';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import DemoBanner from '$lib/components/demo-banner.svelte';
+	import ThemeToggle from '$lib/components/theme-toggle.svelte';
+	import { initTheme } from '$lib/theme.svelte';
 	import type { Snippet } from 'svelte';
 
 	let { children }: { children: Snippet } = $props();
@@ -172,6 +174,9 @@
 		}
 	});
 
+	// Follows the OS preference until the user picks, then their saved choice.
+	onMount(initTheme);
+
 	onMount(async () => {
 		// Close the drawer if the viewport grows past md while it is open, so it cannot
 		// linger as an active overlay over the desktop layout. Specified in rem, not px:
@@ -243,6 +248,7 @@
 
 {#if isPublicRoute}
 	{@render children()}
+	<ThemeToggle variant="floating" />
 {:else if checking}
 	<div class="flex h-full items-center justify-center text-sm text-muted-foreground">
 		{$t('common.loading')}
@@ -337,6 +343,7 @@
 
 			<!-- Footer -->
 			<div class="border-t border-sidebar-border p-2">
+				<ThemeToggle />
 				<button
 					onclick={() => {
 						sidebarOpen = false;

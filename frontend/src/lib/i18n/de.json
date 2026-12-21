@@ -58,6 +58,11 @@
 		"loading": "Wird geladen…",
 		"signOut": "Abmelden",
 		"reportIssue": "Problem melden",
+		"theme": {
+			"darkMode": "Dunkelmodus",
+			"switchToDark": "Zum Dunkelmodus wechseln",
+			"switchToLight": "Zum Hellmodus wechseln"
+		},
 		"nav": {
 			"section": {
 				"scheduling": "Terminplanung",

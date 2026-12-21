@@ -46,7 +46,7 @@
 	<Button
 		variant="outline"
 		size="sm"
-		class="shrink-0 border-amber-300 bg-white hover:bg-amber-100"
+		class="shrink-0 border-amber-300 bg-background hover:bg-amber-100"
 		onclick={() => (resetOpen = true)}
 		disabled={resetting}
 	>

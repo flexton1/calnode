@@ -58,6 +58,11 @@
 		"loading": "Chargement…",
 		"signOut": "Se déconnecter",
 		"reportIssue": "Signaler un problème",
+		"theme": {
+			"darkMode": "Mode sombre",
+			"switchToDark": "Passer en mode sombre",
+			"switchToLight": "Passer en mode clair"
+		},
 		"nav": {
 			"section": {
 				"scheduling": "Planification",

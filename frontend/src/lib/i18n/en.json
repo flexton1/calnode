@@ -58,6 +58,11 @@
 		"loading": "Loading…",
 		"signOut": "Sign out",
 		"reportIssue": "Report an issue",
+		"theme": {
+			"darkMode": "Dark mode",
+			"switchToDark": "Switch to dark mode",
+			"switchToLight": "Switch to light mode"
+		},
 		"nav": {
 			"section": {
 				"scheduling": "Scheduling",

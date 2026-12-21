@@ -97,7 +97,7 @@
 {#if newKey}
 	<div class="mb-6 rounded-lg border border-green-200 bg-green-50 p-4">
 		<p class="mb-2 text-sm font-medium text-green-800">{$t('apiKeys.created.banner')}</p>
-		<div class="mb-3 rounded-md border bg-white px-3 py-2 font-mono text-xs text-foreground break-all">{newKey}</div>
+		<div class="mb-3 rounded-md border bg-background px-3 py-2 font-mono text-xs text-foreground break-all">{newKey}</div>
 		<Button variant="outline" size="sm" onclick={copyKey}>
 			{$t('apiKeys.copyToClipboard')}
 		</Button>

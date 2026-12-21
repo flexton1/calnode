@@ -5,6 +5,21 @@
 		<meta name="robots" content="noindex" />
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<script>
+			// Apply the theme before first paint (no white flash for dark-mode users).
+			// Mirrors initTheme() in src/lib/theme.svelte.ts: saved choice, else the OS.
+			(function () {
+				try {
+					var t = localStorage.getItem('calnode-theme');
+					if (t !== 'light' && t !== 'dark') {
+						t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+					}
+					var d = document.documentElement;
+					d.classList.toggle('dark', t === 'dark');
+					d.style.colorScheme = t;
+				} catch (e) {}
+			})();
+		</script>
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
 		<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@700&display=swap" rel="stylesheet" />

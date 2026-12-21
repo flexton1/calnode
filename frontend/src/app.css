@@ -112,6 +112,59 @@
 	--sidebar-accent:             oklch(0.274 0.006 286.033);
 	--sidebar-accent-foreground:  oklch(0.985 0 0);
 	--sidebar-border:             oklch(1 0 0 / 10%);
+
+	/*
+	 * Status tints, flipped for dark mode. Pages build their warning/success/info callouts
+	 * from Tailwind's palette directly (`bg-amber-50 border-amber-200 text-amber-800`,
+	 * `bg-green-50 text-green-700`, …) — written for a white page, those are glaring pale
+	 * boxes on a dark one. Rather than add a `dark:` twin to every call site (and rely on
+	 * every future one remembering), the scale is inverted here, once: pale surfaces and
+	 * borders become a low-alpha tint of the deep end, dark text becomes the light end.
+	 * The mid-tones (400/500, the status dots) are left alone; they read on both.
+	 */
+	--color-amber-50:  oklch(0.473 0.137 46.201 / 14%);
+	--color-amber-100: oklch(0.473 0.137 46.201 / 26%);
+	--color-amber-200: oklch(0.666 0.179 58.318 / 28%);
+	--color-amber-300: oklch(0.666 0.179 58.318 / 42%);
+	--color-amber-600: oklch(0.828 0.189 84.429);
+	--color-amber-700: oklch(0.879 0.169 91.605);
+	--color-amber-800: oklch(0.924 0.12 95.746);
+	--color-amber-900: oklch(0.962 0.059 95.617);
+
+	--color-green-50:  oklch(0.448 0.119 151.328 / 16%);
+	--color-green-100: oklch(0.448 0.119 151.328 / 28%);
+	--color-green-200: oklch(0.627 0.194 149.214 / 28%);
+	--color-green-600: oklch(0.792 0.209 151.711);
+	--color-green-700: oklch(0.871 0.15 154.449);
+	--color-green-800: oklch(0.925 0.084 155.995);
+
+	--color-emerald-50:  oklch(0.432 0.095 166.913 / 16%);
+	--color-emerald-200: oklch(0.596 0.145 163.225 / 28%);
+	--color-emerald-700: oklch(0.845 0.143 164.978);
+
+	--color-blue-50:  oklch(0.424 0.199 265.638 / 18%);
+	--color-blue-200: oklch(0.546 0.245 262.881 / 30%);
+	--color-blue-700: oklch(0.809 0.105 251.813);
+}
+
+/*
+ * Theme switching (src/lib/theme.svelte.ts). The animated switch uses a View Transition
+ * whose new snapshot is revealed as a growing circle (the clip-path is animated from JS,
+ * from the toggle's position); the default cross-fade is turned off so only that circle
+ * moves. Scoped to `.theme-vt` so it never touches any other view transition.
+ */
+:root.theme-vt::view-transition-old(root),
+:root.theme-vt::view-transition-new(root) {
+	animation: none;
+	mix-blend-mode: normal;
+}
+
+/* The instant fallback: suppress per-element colour transitions for the one swap. */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+	transition: none !important;
 }
 
 *,

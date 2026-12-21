@@ -393,7 +393,7 @@
 					<p class="mb-3 text-xs text-amber-700">{$t('members.invite.smtpManual', { email: inviteResult.email })}</p>
 				{/if}
 				<div class="flex items-center gap-2">
-					<code class="flex-1 overflow-x-auto rounded border bg-white px-2 py-1.5 text-xs font-mono text-gray-800">{inviteResult.invite_url}</code>
+					<code class="flex-1 overflow-x-auto rounded border bg-background px-2 py-1.5 text-xs font-mono text-foreground">{inviteResult.invite_url}</code>
 					<Button variant="outline" size="sm" onclick={() => copyInviteUrl(inviteResult!.invite_url)}>
 						{copied ? $t('common.copied') : $t('common.copy')}
 					</Button>
