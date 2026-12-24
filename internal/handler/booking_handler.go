@@ -775,6 +775,9 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 type attendeeJSON struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
+	// Timezone is the IANA zone the booker chose, so an integration can contact them at
+	// a sensible hour. "UTC" is also what a booking made without a timezone stores.
+	Timezone string `json:"timezone,omitempty"`
 }
 
 type bookingJSON struct {
@@ -782,7 +785,8 @@ type bookingJSON struct {
 	EventTypeID        string `json:"event_type_id"`
 	EventTypeSlug      string `json:"event_type_slug,omitempty"`
 	HostID             string `json:"host_id"`
-	HostName           string `json:"host_name,omitempty"` // set in the admin "All bookings" view
+	HostName           string `json:"host_name,omitempty"`  // set in the admin "All bookings" view
+	HostEmail          string `json:"host_email,omitempty"` // same view as HostName
 	StartAt            string `json:"start_at"`
 	EndAt              string `json:"end_at"`
 	Status             string `json:"status"`
@@ -807,6 +811,9 @@ type bookingJSON struct {
 	RSVPStatus string         `json:"rsvp_status,omitempty"`
 	Attendees  []attendeeJSON `json:"attendees,omitempty"`
 	Hosts      []hostBrief    `json:"hosts,omitempty"` // assigned host(s) for display; set on the public create response
+	// Answers are the booker's intake answers. Set only by GET /v1/bookings with
+	// scope=all&include=answers and an admin caller, never on a public response.
+	Answers []answerJSON `json:"answers,omitempty"`
 }
 
 // hostBrief is an assigned host's identity for the booking-confirmation screen.
@@ -1876,6 +1883,9 @@ func parseDayStart(s string) (time.Time, error) {
 // Filters (event_type, host, team, status, when, from, to, updated_since/after_id) and
 // pagination are applied in SQL by booking.List; see parseBookingListFilter for the
 // visibility rule.
+//
+// include=answers adds each booking's intake answers. Like scope=all it is an admin
+// privilege: it takes effect only in the workspace view and is ignored otherwise.
 func (h *Handler) ListBookings(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 
@@ -1910,11 +1920,19 @@ func (h *Handler) ListBookings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.enrichBookings(r.Context(), bookings, f.ViewerID == "")
+	workspaceView := f.ViewerID == ""
+	items, err := h.enrichBookings(r.Context(), bookings, workspaceView)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "list bookings: enrich", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	if workspaceView && r.URL.Query().Get("include") == "answers" {
+		if err := h.attachBookingAnswers(r.Context(), items); err != nil {
+			h.logger.ErrorContext(r.Context(), "list bookings: answers", "error", err)
+			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
 	}
 
 	h.writeJSON(w, http.StatusOK, map[string]any{
@@ -1927,9 +1945,9 @@ func (h *Handler) ListBookings(w http.ResponseWriter, r *http.Request) {
 }
 
 // enrichBookings decorates one page of bookings with their event-type slug, the
-// organizer attendee, and (for the workspace view) the host's name. Bounded by the
-// page size, so the IN clauses stay small.
-func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking, withHostName bool) ([]bookingJSON, error) {
+// organizer attendee, and (for the workspace view) the host's name and email. Bounded
+// by the page size, so the IN clauses stay small.
+func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking, withHost bool) ([]bookingJSON, error) {
 	items := make([]bookingJSON, len(bookings))
 	idxByID := make(map[string]int, len(bookings))
 	for i := range bookings {
@@ -1956,11 +1974,18 @@ func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking
 		return nil, err
 	}
 
-	// In the admin "All bookings" view, label each row with its host's name.
-	if withHostName {
+	// In the admin "All bookings" view, label each row with its host.
+	if withHost {
 		if err := h.scanPairs(ctx, bookingHostNamesQuery, ids, func(bid, val string) {
 			if i, ok := idxByID[bid]; ok {
 				items[i].HostName = val
+			}
+		}); err != nil {
+			return nil, err
+		}
+		if err := h.scanPairs(ctx, bookingHostEmailsQuery, ids, func(bid, val string) {
+			if i, ok := idxByID[bid]; ok {
+				items[i].HostEmail = val
 			}
 		}); err != nil {
 			return nil, err
@@ -1976,25 +2001,60 @@ func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking
 		return nil, err
 	}
 
-	// Organizer attendee. Three columns, so it doesn't fit scanPairs; ph is a generated
+	// Organizer attendee. Four columns, so it doesn't fit scanPairs; ph is a generated
 	// run of "?" and every id is bound.
 	rows, err := h.db.QueryContext(ctx, // #nosec G701 -- ph is placeholders(), a generated run of "?"; every value is bound via ids..., never concatenated into the SQL text
-		`SELECT booking_id, name, email FROM booking_attendees
+		`SELECT booking_id, name, email, iana_timezone FROM booking_attendees
 		 WHERE booking_id IN (`+ph+`) AND is_organizer = 1`, ids...) // #nosec G202 -- ph is a generated run of "?" placeholders; every value is bound via ids...
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var bid, name, email string
-		if err := rows.Scan(&bid, &name, &email); err != nil {
+		var bid, name, email, timezone string
+		if err := rows.Scan(&bid, &name, &email, &timezone); err != nil {
 			continue
 		}
 		if i, ok := idxByID[bid]; ok {
-			items[i].Attendees = append(items[i].Attendees, attendeeJSON{Name: name, Email: email})
+			items[i].Attendees = append(items[i].Attendees, attendeeJSON{Name: name, Email: email, Timezone: timezone})
 		}
 	}
 	return items, rows.Err()
+}
+
+// attachBookingAnswers adds the intake answers to one page of bookings, in question
+// order. The caller has already checked that the viewer may see them.
+func (h *Handler) attachBookingAnswers(ctx context.Context, items []bookingJSON) error {
+	if len(items) == 0 {
+		return nil
+	}
+	idxByID := make(map[string]int, len(items))
+	ids := make([]any, len(items))
+	for i := range items {
+		idxByID[items[i].ID] = i
+		ids[i] = items[i].ID
+	}
+	rows, err := h.db.QueryContext(ctx, // #nosec G701 -- placeholders() is a generated run of "?"; every value is bound via ids..., never concatenated into the SQL text
+		`SELECT a.booking_id, a.question_id, q.label, q.type, a.value, COALESCE(a.raw_value, '')
+		 FROM booking_answers a
+		 JOIN event_type_questions q ON q.id = a.question_id
+		 WHERE a.booking_id IN (`+placeholders(len(ids))+`)
+		 ORDER BY q.position, q.id`, ids...) // #nosec G202 -- only placeholders() is interpolated; every value is bound via ids...
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bid string
+		var a answerJSON
+		if err := rows.Scan(&bid, &a.QuestionID, &a.Label, &a.Type, &a.Value, &a.RawValue); err != nil {
+			return err
+		}
+		if i, ok := idxByID[bid]; ok {
+			items[i].Answers = append(items[i].Answers, a)
+		}
+	}
+	return rows.Err()
 }
 
 // pairQuery is a two-column (id, value) lookup whose single %s is filled with a
@@ -2013,6 +2073,10 @@ const (
 		 WHERE b.id IN (%s)`
 
 	bookingHostNamesQuery pairQuery = `SELECT b.id, COALESCE(u.name, '') FROM bookings b
+		 LEFT JOIN users u ON u.id = b.host_id
+		 WHERE b.id IN (%s)`
+
+	bookingHostEmailsQuery pairQuery = `SELECT b.id, COALESCE(u.email, '') FROM bookings b
 		 LEFT JOIN users u ON u.id = b.host_id
 		 WHERE b.id IN (%s)`
 

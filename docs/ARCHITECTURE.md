@@ -515,6 +515,10 @@ An event type can set a **post-booking redirect** (`redirect_url`, `redirect_wit
   - **Teams resolve through membership**, not `event_types.team_id`: that column exists
     but nothing writes it, because a team is a shortcut for populating
     `event_type_hosts`. A member of two teams therefore appears under both.
+  - **Personal data stays behind the login.** The list returns the attendee's `timezone`,
+    and only the admin workspace view adds `host_email` and, with `include=answers`, the
+    intake answers. `GET /v1/bookings/{id}` is public (the id is the only secret), so none
+    of these may move into `toBookingJSON`, which that route shares.
   - **Change feed: `updated_since` (+ `after_id`).** `GET /v1/bookings?updated_since=<RFC 3339>`
     returns every booking whose row changed at or after that instant, **cancelled
     ones included** (an explicit `status` still narrows), ordered by

@@ -72,6 +72,11 @@ exact tag (`ghcr.io/calnode/calnode:0.1.0`) if you need stability between upgrad
   sentence fall back to English until that locale adds the 22 new keys (`email_host_*`,
   `email_magic_*`, `email_reset_*`, `email_invite_*`, `email_test_*`, `email_link_paste`,
   `email_ignore_unrequested`). Before, they were English throughout.
+- **Contact details for integrations on `GET /v1/bookings`.** Each attendee now carries the
+  `timezone` they booked in, and the admin workspace view (`scope=all`) adds `host_email`
+  next to `host_name`. An admin can also pass `include=answers` with `scope=all` to get each
+  booking's intake answers in the same request; it is ignored for everyone else.
+  `GET /v1/bookings/{id}`, which needs no login, is unchanged.
 - **Change feed for `GET /v1/bookings`: `updated_since` (+ `after_id`).** Returns every booking
   changed at or after an RFC 3339 instant, cancelled ones included, ordered by
   `(updated_at, id)`. Pass the last item's `updated_at` and `id` back as `updated_since` and
