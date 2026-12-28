@@ -393,12 +393,13 @@ func (h *Handler) DeleteQuestion(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetBookingAnswers handles GET /v1/bookings/{id}/answers (admin).
-// Returns the intake question answers for a booking owned by the caller.
+// Returns the intake question answers for a booking the caller hosts. Admins may read
+// any booking's answers, matching what scope=all&include=answers already gives them.
 func (h *Handler) GetBookingAnswers(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	id := r.PathValue("id")
 
-	// Verify caller owns the booking.
+	// A member asking for someone else's booking gets the same 404 as a missing one.
 	var hostID string
 	err := h.db.QueryRowContext(r.Context(),
 		`SELECT host_id FROM bookings WHERE id = ?`, id).Scan(&hostID)
@@ -411,7 +412,7 @@ func (h *Handler) GetBookingAnswers(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if hostID != user.ID {
+	if hostID != user.ID && !user.IsAdmin {
 		h.writeError(w, http.StatusNotFound, "booking not found")
 		return
 	}

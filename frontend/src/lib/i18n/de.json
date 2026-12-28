@@ -206,7 +206,8 @@
 		"intake": {
 			"title": "Antworten auf Fragen",
 			"empty": "Für diese Buchung liegen keine Antworten auf Fragen vor.",
-			"loading": "Wird geladen…"
+			"loading": "Wird geladen…",
+			"error": "Die Antworten konnten nicht geladen werden. Schließen Sie die Buchung und öffnen Sie sie erneut, um es noch einmal zu versuchen."
 		},
 		"reschedule": {
 			"title": "Verschieben — {name}",

@@ -519,6 +519,7 @@ An event type can set a **post-booking redirect** (`redirect_url`, `redirect_wit
     and only the admin workspace view adds `host_email` and, with `include=answers`, the
     intake answers. `GET /v1/bookings/{id}` is public (the id is the only secret), so none
     of these may move into `toBookingJSON`, which that route shares.
+    `GET /v1/bookings/{id}/answers` follows the same rule: the host, or an admin.
   - **Change feed: `updated_since` (+ `after_id`).** `GET /v1/bookings?updated_since=<RFC 3339>`
     returns every booking whose row changed at or after that instant, **cancelled
     ones included** (an explicit `status` still narrows), ordered by

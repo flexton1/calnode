@@ -44,9 +44,11 @@ func TestMCPBookingManagementOverHTTP(t *testing.T) {
 	if repeated := callMCPManagementTool[bookingJSON](t, owner, "reassign_booking", reassignArgs); repeated.UpdatedAt != updated.UpdatedAt || repeated.HostID != updated.HostID {
 		t.Fatalf("repeating a host assignment changed the booking: before %+v, after %+v", updated, repeated)
 	}
-	requireMCPManagementToolError(t, owner, "get_booking_answers", bookingArgs, "booking not found")
-	if got := callMCPManagementTool[mcpBookingAnswersOut](t, member, "get_booking_answers", bookingArgs); len(got.Items) != 1 {
-		t.Fatalf("get_booking_answers after reassignment = %+v", got)
+	// The new host can read the answers, and the owner still can as an admin.
+	for name, session := range map[string]*mcp.ClientSession{"owner": owner, "member": member} {
+		if got := callMCPManagementTool[mcpBookingAnswersOut](t, session, "get_booking_answers", bookingArgs); len(got.Items) != 1 {
+			t.Fatalf("%s: get_booking_answers after reassignment = %+v", name, got)
+		}
 	}
 }
 

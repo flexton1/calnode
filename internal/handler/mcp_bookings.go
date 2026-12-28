@@ -18,7 +18,7 @@ type mcpReassignBookingIn struct {
 func (h *Handler) registerMCPBookingManagementTools(s *mcp.Server) {
 	addMCPManagementTool[getBookingIn, mcpBookingAnswersOut](h, s, &mcp.Tool{
 		Name:        "get_booking_answers",
-		Description: "Read the attendee's intake answers for a booking you are the primary host of.",
+		Description: "Read the attendee's intake answers for a booking you are the primary host of. Workspace owners and admins can read any booking's answers.",
 	}, http.MethodGet, h.GetBookingAnswers, func(in getBookingIn) mcpManagementRequest {
 		return mcpManagementRequest{pathValues: map[string]string{"id": in.BookingID}}
 	})

@@ -206,7 +206,8 @@
 		"intake": {
 			"title": "Intake responses",
 			"empty": "No intake responses for this booking.",
-			"loading": "Loading…"
+			"loading": "Loading…",
+			"error": "Couldn't load the intake responses. Close and reopen the booking to try again."
 		},
 		"reschedule": {
 			"title": "Reschedule — {name}",

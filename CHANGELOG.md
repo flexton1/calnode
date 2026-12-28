@@ -190,6 +190,12 @@ exact tag (`ghcr.io/calnode/calnode:0.1.0`) if you need stability between upgrad
 
 ### Fixed
 
+- **Admins can open intake answers for any host's booking.** "All bookings" listed every
+  host's bookings, but expanding one another member hosts said there were no intake
+  responses: `GET /v1/bookings/{id}/answers` (and the MCP tool `get_booking_answers`)
+  allowed only the host. Workspace owners and admins can now read them; members still get
+  404 for bookings they don't host. The page also says so when answers fail to load,
+  instead of reporting that there are none.
 - **"Allow phone call" asks video or phone, and a phone call needs the number.** On a
   Google Meet or Teams event type with the phone option, the number was an optional field
   and leaving it empty meant "video", so an attendee who wanted a call but skipped the

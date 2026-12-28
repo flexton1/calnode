@@ -206,7 +206,8 @@
 		"intake": {
 			"title": "Réponses du formulaire",
 			"empty": "Aucune réponse de formulaire pour cette réservation.",
-			"loading": "Chargement…"
+			"loading": "Chargement…",
+			"error": "Impossible de charger les réponses du formulaire. Fermez puis rouvrez la réservation pour réessayer."
 		},
 		"reschedule": {
 			"title": "Reprogrammer — {name}",

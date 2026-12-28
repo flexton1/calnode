@@ -117,6 +117,36 @@ func TestListBookings_memberGetsOwnBookingsWithoutAnswers(t *testing.T) {
 	}
 }
 
+// The bookings page lists every host's bookings for an admin, so opening one must show
+// its answers. A member still gets a 404 for a booking someone else hosts.
+func TestGetBookingAnswers_adminReadsAnyHostsBooking(t *testing.T) {
+	h, _, key, _ := seedContactBookings(t)
+
+	for _, tc := range []struct {
+		name, apiKey, bookingID string
+		wantCode, wantItems     int
+	}{
+		{"admin, own booking", key, "b-owner", http.StatusOK, 2},
+		{"admin, member's booking", key, "b-member", http.StatusOK, 1},
+		{"member, own booking", contactMemberKey, "b-member", http.StatusOK, 1},
+		{"member, admin's booking", contactMemberKey, "b-owner", http.StatusNotFound, 0},
+	} {
+		req := authReq(http.MethodGet, "/v1/bookings/"+tc.bookingID+"/answers", "", tc.apiKey)
+		req.SetPathValue("id", tc.bookingID)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.GetBookingAnswers)(rec, req)
+		var out struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s: decode: %v", tc.name, err)
+		}
+		if rec.Code != tc.wantCode || len(out.Items) != tc.wantItems {
+			t.Errorf("%s: got %d with %d answers; want %d with %d", tc.name, rec.Code, len(out.Items), tc.wantCode, tc.wantItems)
+		}
+	}
+}
+
 // GET /v1/bookings/{id} needs no login, so nothing added to the list may appear there.
 func TestGetBooking_publicRouteHasNoContactFields(t *testing.T) {
 	h, _, _, _ := seedContactBookings(t)
