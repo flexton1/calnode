@@ -44,8 +44,12 @@ type eventTypeJSON struct {
 	ShowTakenSlots bool `json:"show_taken_slots"`
 	// AnswersInHostEmail lists the attendee's intake answers in the host's new-booking
 	// email. Off by default: answers are often the sensitive part of a booking, and only
-	// the host's own email carries them, never the attendee's or the calendar event (#264).
+	// the host's own email carries them, never the attendee's (#264).
 	AnswersInHostEmail bool `json:"answers_in_host_email"`
+	// AnswersInCalendarEvent lists them in the description of the hosts' calendar events.
+	// Off by default and separate from the email, because an attendee the calendar invites
+	// sees the description too.
+	AnswersInCalendarEvent bool `json:"answers_in_calendar_event"`
 	// RedirectURL is where the booking page sends the booker after a confirmed booking
 	// (nil = no redirect; the page shows its own final confirmation). Absolute https, no
 	// credentials: validRedirectURL. RedirectWithBookingID appends ?booking_id=. (#268)
@@ -121,7 +125,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting, redirectURL sql.NullString
 	var subjConf, subjCancel, subjResched, subjRemind sql.NullString
-	var isActive, showTaken, showNext, answersInHostEmail, redirectWithID int
+	var isActive, showTaken, showNext, answersInHostEmail, redirectWithID, answersInCalendar int
 	var visibilityRaw string
 
 	dests := []any{
@@ -135,7 +139,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&msgConf, &msgCancel, &msgResched, &msgRemind, &msgGreeting,
 		&subjConf, &subjCancel, &subjResched, &subjRemind,
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
-		&answersInHostEmail, &redirectURL, &redirectWithID,
+		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -155,6 +159,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	et.Visibility = parseVisibility(visibilityRaw)
 	et.ShowTakenSlots = showTaken != 0
 	et.AnswersInHostEmail = answersInHostEmail != 0
+	et.AnswersInCalendarEvent = answersInCalendar != 0
 	if redirectURL.Valid && redirectURL.String != "" {
 		et.RedirectURL = &redirectURL.String
 	}
@@ -201,7 +206,7 @@ const etColumns = `id, slug, name, description,
 	msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, msg_greeting,
 	subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 	price_cents, currency, invite_delivery, display_order,
-	answers_in_host_email, redirect_url, redirect_with_booking_id`
+	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event`
 
 // selectETCols fetches a single event type without the caller-relative columns.
 const selectETCols = "SELECT " + etColumns + " FROM event_types"
@@ -302,6 +307,7 @@ type createEventTypeRequest struct {
 	AllowPhoneCall      *bool   `json:"allow_phone_call,omitempty"`
 	ShowTakenSlots      *bool   `json:"show_taken_slots,omitempty"`
 	AnswersInHostEmail  *bool   `json:"answers_in_host_email,omitempty"`
+	AnswersInCalendar   *bool   `json:"answers_in_calendar_event,omitempty"`
 	ShowNextAvailable   *bool   `json:"show_next_available,omitempty"`
 	InviteDelivery      *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
 	Visibility          *string `json:"visibility,omitempty" jsonschema:"public (default), unlisted, or private"`
@@ -391,6 +397,7 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	// Off unless asked for, for the same reason: intake answers leave Calnode in an
 	// email, so that is chosen per event type (#264).
 	answersInHostEmail := req.AnswersInHostEmail != nil && *req.AnswersInHostEmail
+	answersInCalendar := req.AnswersInCalendar != nil && *req.AnswersInCalendar
 	var redirectURL any // NULL unless a non-empty, valid URL was given
 	if req.RedirectURL != nil {
 		v, ok := validRedirectURL(*req.RedirectURL)
@@ -445,13 +452,13 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		   routing_mode, buffer_before_minutes, buffer_after_minutes,
 		   min_notice_minutes, max_future_days, max_active_bookings, show_taken_slots, show_next_available, invite_delivery,
 		   visibility, msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order,
-		   answers_in_host_email, redirect_url, redirect_with_booking_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, user.ID, req.Slug, req.Name, req.Description,
 		req.DurationMinutes, slotInterval, locType, req.LocationValue, req.AllowPhoneCall != nil && *req.AllowPhoneCall,
 		routingMode, bufBefore, bufAfter, minNotice, maxFuture, maxActive, showTaken, showNext, inviteDelivery,
 		string(visibility), defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder,
-		answersInHostEmail, redirectURL, redirectWithID)
+		answersInHostEmail, redirectURL, redirectWithID, answersInCalendar)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "slug already in use")
@@ -575,6 +582,7 @@ type patchEventTypeRequest struct {
 	AllowPhoneCall      *bool   `json:"allow_phone_call,omitempty"`
 	ShowTakenSlots      *bool   `json:"show_taken_slots,omitempty"`
 	AnswersInHostEmail  *bool   `json:"answers_in_host_email,omitempty"`
+	AnswersInCalendar   *bool   `json:"answers_in_calendar_event,omitempty"`
 	ShowNextAvailable   *bool   `json:"show_next_available,omitempty"`
 	InviteDelivery      *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
 	RedirectURL         *string `json:"redirect_url,omitempty" jsonschema:"HTTPS destination after confirmation; use an empty string to clear it"`
@@ -757,6 +765,9 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AnswersInHostEmail != nil {
 		set("answers_in_host_email", *req.AnswersInHostEmail)
+	}
+	if req.AnswersInCalendar != nil {
+		set("answers_in_calendar_event", *req.AnswersInCalendar)
 	}
 	if req.ShowNextAvailable != nil {
 		v := 0

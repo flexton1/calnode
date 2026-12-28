@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/uid"
@@ -441,23 +442,23 @@ func escapeText(s string) string {
 }
 
 // foldLine folds a content line to <=75 octets per RFC 5545, continuation lines beginning with
-// a single space. Folds on byte boundaries (ASCII-safe for our generated content).
+// a single space. Never splits a UTF-8 character: the description can hold attendee text,
+// and some clients decode each line before unfolding.
 func foldLine(line string) string {
 	const limit = 73 // leave room; continuation adds a leading space
 	if len(line) <= 75 {
 		return line
 	}
 	var b strings.Builder
-	b.WriteString(line[:limit])
-	rest := line[limit:]
-	for len(rest) > 0 {
-		b.WriteString("\r\n ")
+	for len(line) > limit {
 		n := limit
-		if len(rest) < n {
-			n = len(rest)
+		for n > limit-utf8.UTFMax && !utf8.RuneStart(line[n]) {
+			n--
 		}
-		b.WriteString(rest[:n])
-		rest = rest[n:]
+		b.WriteString(line[:n])
+		b.WriteString("\r\n ")
+		line = line[n:]
 	}
+	b.WriteString(line)
 	return b.String()
 }

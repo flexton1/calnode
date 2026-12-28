@@ -1838,7 +1838,9 @@
 			"customMessages": "Benutzerdefinierte Nachrichten",
 			"customMessagesHint": "Fügen Sie optional einen Hinweis hinzu, der an die jeweilige E-Mail-Art angehängt wird.",
 			"answersInHostEmail": "Antworten aus dem Formular in der Buchungs-E-Mail des Gastgebers anzeigen",
-			"answersInHostEmailHint": "Die E-Mail zur neuen Buchung an jeden Gastgeber enthält die Antworten des Gastes auf die Formularfragen, damit sie vor dem Termin bereitliegen. Nur Gastgeber erhalten sie: Die E-Mails des Gastes und der Kalendereintrag enthalten sie nie. Standardmäßig aus, weil Antworten persönliche Angaben enthalten können.",
+			"answersInHostEmailHint": "Die E-Mail zur neuen Buchung an jeden Gastgeber enthält die Antworten des Gastes auf die Formularfragen, damit sie vor dem Termin bereitliegen. Nur Gastgeber erhalten sie: Die E-Mails des Gastes enthalten sie nie. Standardmäßig aus, weil Antworten persönliche Angaben enthalten können.",
+			"answersInCalendarEvent": "Antworten aus dem Formular im Kalendereintrag anzeigen",
+			"answersInCalendarEventHint": "Die Beschreibung des Termins im Kalender jedes Gastgebers enthält die Antworten des Gastes. Wenn der Kalender des Gastgebers die Einladung verschickt, sieht der Gast sie dort ebenfalls. Gilt für neue Buchungen. Standardmäßig aus, weil Antworten persönliche Angaben enthalten können.",
 			"msg": {
 				"confirmation": "Buchungsbestätigung",
 				"cancellation": "Stornierungsmitteilung",

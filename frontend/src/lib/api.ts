@@ -40,8 +40,11 @@ export type EventType = {
 	 *  booked hours visible to anyone with the link. */
 	show_taken_slots: boolean;
 	/** List the attendee's intake answers in each host's new-booking email. Off by
-	 *  default; never added to the attendee's emails or the calendar event. */
+	 *  default; never added to the attendee's emails. */
 	answers_in_host_email: boolean;
+	/** List them in the hosts' calendar event description. Off by default: an attendee
+	 *  the calendar invites sees the description too. */
+	answers_in_calendar_event: boolean;
 	/** Where the booking page sends the booker after a confirmed booking (absolute https,
 	 *  no credentials). Absent/null = no redirect. The embed widget only offers it as a
 	 *  "Continue" button that opens a new tab. */

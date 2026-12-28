@@ -1442,13 +1442,14 @@ func (h *Handler) createHostEvents(ctx context.Context, b *booking.Booking, in b
 	if gc == nil {
 		return
 	}
+	// The attendee is added as a calendar invitee below, so this text reaches them via the
+	// provider's own native invite (Google/Outlook/CalDAV) — follows their locale like the
+	// confirmation email, not English/host-fixed.
+	description := h.calendarEventDescription(ctx, bData.Locale, b.ID)
 	create := func(host assignedHost, location string) (link string) {
 		eventID, link, calID, provider, err := gc.CreateEvent(ctx, host.UserID, calendar.CreateEventParams{
-			// The attendee is added as a calendar invitee below, so this text reaches
-			// them via the provider's own native invite (Google/Outlook/CalDAV) —
-			// follows their locale like the confirmation email, not English/host-fixed.
 			Summary:        bData.Tf("calendar_event_summary", in.EventTypeName, in.OrganizerName),
-			Description:    bData.Tf("calendar_event_booking_id", b.ID),
+			Description:    description,
 			Location:       location,
 			Start:          b.StartAt,
 			End:            b.EndAt,
@@ -1532,6 +1533,17 @@ func (h *Handler) hostEmailAnswers(ctx context.Context, eventTypeID, bookingID s
 	if !optedIn {
 		return nil
 	}
+	answers, err := h.bookingAnswers(ctx, bookingID)
+	if err != nil {
+		h.logger.Error("host email answers: load", "error", err, "booking_id", bookingID)
+		return nil
+	}
+	return answers
+}
+
+// bookingAnswers returns a booking's intake answers in question order, unanswered ones
+// left out. Callers decide who may see them.
+func (h *Handler) bookingAnswers(ctx context.Context, bookingID string) ([]mailer.Answer, error) {
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT q.label, q.type, a.value
 		FROM booking_answers a
@@ -1539,8 +1551,7 @@ func (h *Handler) hostEmailAnswers(ctx context.Context, eventTypeID, bookingID s
 		WHERE a.booking_id = ? AND a.value != ''
 		ORDER BY q.position, q.id`, bookingID)
 	if err != nil {
-		h.logger.Error("host email answers: query", "error", err, "booking_id", bookingID)
-		return nil
+		return nil, fmt.Errorf("query: %w", err)
 	}
 	defer rows.Close()
 	var answers []mailer.Answer
@@ -1548,8 +1559,7 @@ func (h *Handler) hostEmailAnswers(ctx context.Context, eventTypeID, bookingID s
 		var a mailer.Answer
 		var typ string
 		if err := rows.Scan(&a.Question, &typ, &a.Value); err != nil {
-			h.logger.Error("host email answers: scan", "error", err, "booking_id", bookingID)
-			return nil
+			return nil, fmt.Errorf("scan: %w", err)
 		}
 		// A checkbox reads as Yes/No, as in the admin booking view: older rows hold
 		// whatever the surface sent ("Yes", "1", "on"), and a consent box must never read
@@ -1564,10 +1574,9 @@ func (h *Handler) hostEmailAnswers(ctx context.Context, eventTypeID, bookingID s
 		answers = append(answers, a)
 	}
 	if err := rows.Err(); err != nil {
-		h.logger.Error("host email answers: rows", "error", err, "booking_id", bookingID)
-		return nil
+		return nil, fmt.Errorf("rows: %w", err)
 	}
-	return answers
+	return answers, nil
 }
 
 // notifyHosts emails each host that has host-booking notifications on. Returns the

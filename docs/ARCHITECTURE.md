@@ -112,7 +112,7 @@ partial unique index covers) — no TOCTOU between concurrent bookings.
   (per-invitee cap, enforced); `seat_limit` (group/class — column exists but is
   **not enforced**); `team_id` — vestigial for routing; `visibility` — public |
   unlisted | private, with `internal` reserved (see Event-type visibility below);
-  `answers_in_host_email`; `redirect_url` + `redirect_with_booking_id`),
+  `answers_in_host_email`, `answers_in_calendar_event`; `redirect_url` + `redirect_with_booking_id`),
   `event_type_hosts`
   (the host-roles table), `event_type_questions` (intake form),
   `event_type_reminders` (per-ET `hours_before`, UNIQUE).
@@ -849,9 +849,14 @@ as the desired state:
   host on reassignment) lists the attendee's answers, unanswered ones left out
   (`Handler.hostEmailAnswers`). They travel in `BookingData.HostAnswers`, which only the
   host templates read and which is set only on each host's copy (`notifyHosts`), never on
-  the data the attendee's email and `.ics` are built from. The calendar event description
-  is deliberately **not** used: on Google, Microsoft and CalDAV the attendee is an invitee
-  and sees it in their own invite, so it is not a host-only channel.
+  the data the attendee's email and `.ics` are built from.
+- **Intake answers in the calendar event** (`event_types.answers_in_calendar_event`,
+  migration 00084, **default off**): a separate opt-in, because the event description is not
+  a host-only channel. When the host's calendar sends the invite, the attendee is a guest
+  and sees it. `Handler.calendarEventDescription` builds the text for all three paths that
+  create an event (new booking, reconciler, reassignment). It caps the answers' length,
+  since Google refuses an oversized description and the Meet link would go with it.
+  Existing events are never rewritten.
 - **Branding (`branding_settings.go`, migrations 00029/00050):** instance-wide
   `business_name` + `logo_url` + `banner_url` on the singleton row. Business name is the
   wordmark fallback (defaults to "Calnode") + public-page header; the logo is the email
