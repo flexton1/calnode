@@ -83,6 +83,20 @@ export type EventType = {
 	/** Overrides the conversational assistant's opening chat line; unset = built-in translated default. */
 	msg_greeting?: string;
 	reminders: number[]; // hours_before values
+	/** Check whether the guest accepted the calendar invite and email them if not. */
+	acceptance_enabled: boolean;
+	/** Minutes: the first counts from the booking, each later one from the nudge before. */
+	acceptance_nudge_minutes: number[];
+	/** Minutes from the last nudge until an unaccepted booking is cancelled; 0 = never. */
+	acceptance_cancel_after_minutes: number;
+	/** Hold nudges and cancellations to 08:00-21:00 in the guest's timezone. */
+	acceptance_daytime_only: boolean;
+	msg_acceptance?: string;
+	subj_acceptance?: string;
+	/** Single event type GET only: whether email works at all, and whether answers to
+	 *  Calnode-sent invites can be read. */
+	email_ready?: boolean;
+	rsvp_tracking_ready?: boolean;
 	routing_mode: 'fixed' | 'round_robin' | 'collective';
 	rr_strategy: 'even' | 'soonest' | 'priority';
 	/** True when archived — hidden from the default list, is_active forced off. Reversible. */
@@ -135,7 +149,7 @@ export type Booking = {
 	payment_status?: 'pending' | 'paid' | 'refunded';
 	amount_paid_cents?: number;
 	amount_paid_currency?: string;
-	/** The booker's RSVP to a Calnode-sent invite; absent until an answer arrives. */
+	/** The booker's answer to the invite; absent until one is known. */
 	rsvp_status?: 'accepted' | 'declined' | 'tentative';
 	/** Who sent the booker's calendar invite, fixed when the booking was made. */
 	invite_delivery?: 'calendar' | 'calnode' | 'none';

@@ -1627,6 +1627,7 @@
 			"general": "Général",
 			"hosts": "Hôtes",
 			"notifications": "Notifications",
+			"acceptance": "Acceptation",
 			"questions": "Questions",
 			"embed": "Intégration"
 		},
@@ -1865,6 +1866,44 @@
 				"reminder": "Rappel : {name} approche"
 			},
 			"smtpNotConfiguredLink": "configurez-le dans Paramètres"
+		},
+		"acceptance": {
+			"title": "Acceptation de l'invitation",
+			"enable": "Relancer les invités qui n'ont pas accepté l'invitation",
+			"enableHint": "Après une réservation, Calnode vérifie dans le calendrier Google ou Microsoft de l'hôte si l'invité a accepté. Sinon, il lui envoie un court rappel par e-mail. Les relances s'arrêtent dès qu'il accepte ou clique sur « Oui, je serai là » dans l'e-mail. S'applique aux réservations créées ou déplacées à partir de maintenant.",
+			"nudges": "Moments des relances",
+			"nudgesHint": "Calnode vérifie d'abord le calendrier à chaque fois et n'écrit qu'aux invités qui n'ont pas accepté.",
+			"afterBooking": "après la réservation",
+			"afterPrevious": "après la relance précédente",
+			"addNudge": "+ Ajouter une relance",
+			"removeNudge": "Supprimer la relance",
+			"cancel": "Annuler la réservation si l'invité n'a toujours pas accepté",
+			"cancelDelay": "après la dernière relance",
+			"cancelHint": "La dernière relance en avertit l'invité. « Peut-être » et « Non » comptent comme non acceptés. Jamais annulés : les réservations payées, les rendez-vous qui commencent avant cette vérification ou moins d'une heure après, et les réservations dont Calnode ne peut pas lire la réponse.",
+			"daytime": "Uniquement entre 8 h et 21 h dans le fuseau horaire de l'invité",
+			"daytimeHint": "Les relances et annulations qui tombent la nuit attendent le lendemain matin.",
+			"option": {
+				"15": "15 minutes",
+				"30": "30 minutes",
+				"60": "1 heure",
+				"120": "2 heures",
+				"180": "3 heures",
+				"240": "4 heures",
+				"360": "6 heures",
+				"720": "12 heures",
+				"1440": "1 jour",
+				"2880": "2 jours"
+			},
+			"optionMinutes": "{minutes} minutes",
+			"email": "E-mail de relance",
+			"subjectPlaceholder": "Merci de confirmer : {name}",
+			"messageHint": "Ajouté sous le texte standard, qui est traduit pour chaque invité.",
+			"testHint": "Enregistrez d'abord : le test utilise le texte enregistré.",
+			"otherChannels": "Pour envoyer aussi un SMS ou un message LinkedIn, ajoutez un webhook pour booking.acceptance_nudge dans {webhooks} et reliez-le à votre outil de messagerie.",
+			"otherChannelsLink": "Webhooks",
+			"warnEmail": "L'e-mail n'est pas configuré : aucune relance n'est envoyée et rien n'est annulé. Configurez-le dans {email}.",
+			"warnEmailLink": "Paramètres → E-mail",
+			"warnUnreadable": "Avec les réglages d'invitation actuels, Calnode ne peut pas voir si les invités ont accepté. Ils sont toujours invités à confirmer avec le bouton de l'e-mail, mais rien n'est annulé automatiquement."
 		},
 		"transfer": {
 			"title": "Transférer la propriété",

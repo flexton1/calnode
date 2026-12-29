@@ -65,6 +65,11 @@ body {
 }
 .btn-secondary:hover { border-color: #fca5a5; background: #fef2f2; }
 
+#accept-box { max-width: 340px; margin: 0 auto 1.5rem; }
+#accept-box .hint { margin-bottom: .5rem; color: #4b5563; }
+#accept-error:empty { display: none; }
+.accepted-note { margin-bottom: 1.5rem; font-size: .875rem; font-weight: 600; color: #15803d; }
+
 .confirm-times { display: flex; flex-direction: column; gap: .5rem; margin: 0 0 1.25rem; }
 .confirm-times .row { display: flex; gap: .75rem; align-items: baseline; }
 .confirm-times .row-label { font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: #9ca3af; width: 2.75rem; flex-shrink: 0; }
@@ -177,6 +182,16 @@ body {
     <div id="main-view">
       <p class="scheduled-label">{{call .T "scheduled_for"}}</p>
       <p class="scheduled-time" id="current-time"></p>
+      {{if eq .AcceptState "pending"}}
+      <div id="accept-box">
+        <p class="hint">{{call .T "accept_prompt"}}</p>
+        <button class="btn-primary" id="accept-btn">{{call .T "accept_booking"}}</button>
+        <p id="accept-error" class="form-error" role="alert" aria-live="assertive"></p>
+      </div>
+      {{end}}
+      {{if .AcceptState}}
+      <p id="accepted-note" class="accepted-note{{if ne .AcceptState "accepted"}} hidden{{end}}" role="status">{{call .T "accepted_note"}}</p>
+      {{end}}
       <button class="btn-primary" id="reschedule-btn">{{call .T "reschedule"}}</button>
       <button class="btn-secondary" id="cancel-btn">{{call .T "cancel_booking"}}</button>
     </div>
@@ -630,6 +645,25 @@ body {
   $('resched-back-main').addEventListener('click', () => showView('main-view'));
   $('back-to-main-from-cancel-btn').addEventListener('click', () => showView('main-view'));
   $('back-to-picker-btn').addEventListener('click', () => { showView('reschedule-view'); setRStep('slots'); });
+
+  // ── Yes, I'll be there ──────────────────────────────────────────────────────
+  // Only rendered when the event type asks bookers to accept.
+  if ($('accept-btn')) $('accept-btn').addEventListener('click', async () => {
+    const btn = $('accept-btn'), errEl = $('accept-error');
+    btn.disabled = true; errEl.textContent = '';
+    try {
+      const r = await fetch(`/manage/${TOKEN}/accept`, { method: 'POST' });
+      if (!r.ok) {
+        errEl.textContent = t(r.status === 409 ? 'already_cancelled_error' : 'accept_failed_error');
+        btn.disabled = false; return;
+      }
+      $('accept-box').classList.add('hidden');
+      $('accepted-note').classList.remove('hidden');
+    } catch {
+      errEl.textContent = t('network_error');
+      btn.disabled = false;
+    }
+  });
 
   // ── Confirm reschedule ──────────────────────────────────────────────────────
   $('confirm-reschedule-btn').addEventListener('click', async () => {

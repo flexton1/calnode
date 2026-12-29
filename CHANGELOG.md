@@ -47,6 +47,16 @@ exact tag (`ghcr.io/calnode/calnode:0.1.0`) if you need stability between upgrad
 
 ### Added
 
+- **Nudge guests who have not accepted the invite.** A new **Acceptance** tab on each event
+  type (off by default) checks the host's Google or Microsoft calendar some time after a
+  booking. Guests who have not accepted get a short email, by default after 30 minutes and
+  again 3 hours later, and the booking can be cancelled automatically if there is still no
+  acceptance after another 3 hours. All delays are adjustable, and nights in the guest's
+  timezone are skipped unless you turn that off. Guests can also confirm with a "Yes, I'll be
+  there" button on their manage page. Paid bookings, and bookings whose answer Calnode cannot
+  read, are never cancelled this way.
+- **`booking.acceptance_nudge` webhook.** Fires with each of those nudges and carries
+  `nudge_number`, so an external sender can also text the guest.
 - **Release archives carry signed build provenance.** The release job now creates a
   [GitHub artifact attestation](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
   (SLSA build provenance, signed through Sigstore) for the standalone `.tar.gz`

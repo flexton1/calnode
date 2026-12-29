@@ -112,7 +112,8 @@ partial unique index covers) — no TOCTOU between concurrent bookings.
   (per-invitee cap, enforced); `seat_limit` (group/class — column exists but is
   **not enforced**); `team_id` — vestigial for routing; `visibility` — public |
   unlisted | private, with `internal` reserved (see Event-type visibility below);
-  `answers_in_host_email`, `answers_in_calendar_event`; `redirect_url` + `redirect_with_booking_id`),
+  `answers_in_host_email`, `answers_in_calendar_event`; `redirect_url` + `redirect_with_booking_id`;
+  `acceptance_*`, see invite acceptance checks in §12),
   `event_type_hosts`
   (the host-roles table), `event_type_questions` (intake form),
   `event_type_reminders` (per-ET `hours_before`, UNIQUE).
@@ -690,7 +691,8 @@ domain (DKIM or DMARC pass), the From is the booker, the UID is the booking's, a
 trusted on its own. A changed answer fires `booking.rsvp`. It answers 200 to anything it
 will not act on and 5xx only when the fetch failed, so Resend retries exactly what a retry
 can fix. Hosts' calendar events are not updated with the answer: no provider has an "edit
-event" write op yet.
+event" write op yet. For calendar-sent invites the answer lives in the provider; Calnode
+reads it only for the acceptance checks (§12).
 
 **Adding another provider (Apple/iCloud, CalDAV):** implement `calendar.Provider`,
 register it in `internal/server`, set `InvitesGuests()` correctly (drives the `.ics`
@@ -883,6 +885,36 @@ as the desired state:
   reschedule (`replaceReminderJobs`). A reminder whose moment passed more than
   `reminderGrace` (5 min) ago is **skipped**, not sent at once: a booking made 5 h out
   with `[24, 2]` gets only the 2 h reminder, since the confirmation covers the rest.
+- **Invite acceptance checks** (migration 00085, `acceptance.go`, per event type, off by
+  default). A chain of `acceptance.check` jobs asks whether the booker accepted the invite:
+  each of the 1-5 nudge steps that finds no acceptance raises `booking.acceptance_nudge` and
+  emails the booker, and an optional final step cancels the booking.
+  - **Where the answer comes from** (`bookerAnswer`): for calendar-sent invites, the
+    attendee's response on each host's event through the optional
+    `calendar.GuestResponder` (Google and Microsoft; CalDAV sends no invites, so has none);
+    accepting any one host's event counts. For Calnode-sent invites, the RSVP reply (§10),
+    when tracking is set up. The manage page's "Yes, I'll be there" button
+    (`POST /manage/{token}/accept`) works for every event type that uses the checks, for mail
+    apps with no working Accept. It is a button, not a link that confirms when opened, because
+    mail scanners open links.
+  - **"" is not "no".** An answer that cannot be read is `""` and never leads to a
+    cancellation; a provider error puts the step off (5, 10, 20... minutes, 8 times), then
+    ends the chain with the booking kept.
+  - **No cancellation without warning.** The final step needs `Warned` (the last nudge email
+    said the booking would be cancelled) or a decline. Never cancelled: paid bookings (it
+    would refund them), and bookings that start before the final step or within an hour of it.
+    `booking.Service.CancelUnaccepted` re-checks acceptance, status and start time in the
+    cancelling transaction, so a last-second yes wins.
+  - **Steps are chained, not queued up front**, and each delay counts from when the step
+    before it ran. Otherwise a server that was down for a day would send every nudge and the
+    cancellation in one poll.
+  - Asking the calendars is bounded (`acceptanceAskTimeout`): the provider clients have no
+    timeout of their own, and the worker runs jobs one at a time.
+  - A job names the start time and host it was made for. After a reschedule the old chain is
+    replaced and the answer cleared (it was to the old time); after a reassignment the next
+    step starts over, since the new host's calendar sent a new invite.
+  - `acceptance_daytime_only` (on by default) moves steps that fall outside 08:00-21:00 in
+    the booker's timezone to the next morning.
 - **Deliverability note (ops):** prod sends via **Resend** SMTP
   (`smtp.resend.com`, user `resend`, password = API key, STARTTLS); `orchestratr.ai`
   verified so any `@orchestratr.ai` From works. Email settings are **per-instance in
@@ -896,7 +928,8 @@ as the desired state:
 ## 13. Webhooks & background worker
 
 - `internal/worker`: polls the `jobs` table **every 5s** (batch ≤10). Job types:
-  `webhook.deliver` and `reminder.send`. Also purges expired manage tokens +
+  `webhook.deliver`, `reminder.send`, and the ones the handler package registers
+  (`RegisterHandler`: `acceptance.check` and the notetaker jobs). Also purges expired manage tokens +
   sessions + magic-link tokens + idempotency keys (>24h old) + OAuth auth codes +
   **finished webhook deliveries (>30d, `webhookDeliveryRetention`)** each cycle, and
   reaps jobs whose 30s lock expired (crash recovery —
@@ -914,7 +947,9 @@ as the desired state:
   selection. It is enqueued **before** the email with `EnqueueOnce`: the delivery ID is
   derived from (webhook, booking, `hours_before`, `start_at`) and inserted with
   `INSERT OR IGNORE`, so a job retried after a failed email collapses instead of
-  delivering twice, while a reschedule (new `start_at`) gets its own event. A delivery can be
+  delivering twice, while a reschedule (new `start_at`) gets its own event.
+  **`booking.acceptance_nudge`** (§12) works the same way for guests who have not accepted
+  the invite, and always carries `nudge_number` (from 1). A delivery can be
   missed (receiver down past the retries), so a consumer that must converge pairs the
   webhooks with the `GET /v1/bookings?updated_since=` change feed (§9) as catch-up. Deliveries are signed
   **HMAC-SHA256**, header `X-Calnode-Signature` (+ `X-Calnode-Event`/`-Delivery`),

@@ -16,6 +16,7 @@
 	import { toast } from 'svelte-sonner';
 	import { saveOnCmdS } from '$lib/save-shortcut';
 	import QuestionsPanel from '$lib/components/event-types/QuestionsPanel.svelte';
+	import AcceptancePanel, { acceptanceForm, acceptancePatch } from '$lib/components/event-types/AcceptancePanel.svelte';
 	import EmbedPanel from '$lib/components/event-types/EmbedPanel.svelte';
 	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
 	import { t, tr, localeTag } from '$lib/i18n';
@@ -63,6 +64,7 @@
 		{ id: 'general' as const, label: $t('eventTypeEditor.tabs.general') },
 		{ id: 'hosts' as const, label: $t('eventTypeEditor.tabs.hosts') },
 		{ id: 'notifications' as const, label: $t('eventTypeEditor.tabs.notifications') },
+		{ id: 'acceptance' as const, label: $t('eventTypeEditor.tabs.acceptance') },
 		{ id: 'questions' as const, label: $t('eventTypeEditor.tabs.questions') },
 		{ id: 'embed' as const, label: $t('eventTypeEditor.tabs.embed') }
 	]);
@@ -318,6 +320,7 @@
 	let reminders = $state<number[]>([]);
 	let answersInHostEmail = $state(false);
 	let answersInCalendarEvent = $state(false);
+	let acceptance = $state(acceptanceForm());
 	let msg_confirmation = $state('');
 	let msg_cancellation = $state('');
 	let msg_reschedule = $state('');
@@ -376,6 +379,7 @@
 			reminders = et.reminders ?? [];
 			answersInHostEmail = et.answers_in_host_email ?? false;
 			answersInCalendarEvent = et.answers_in_calendar_event ?? false;
+			acceptance = acceptanceForm(et);
 			if (et.routing_mode === 'round_robin') { hostScope = 'people'; staffing = 'rotate'; }
 			else if (et.routing_mode === 'collective') { hostScope = 'people'; staffing = 'together'; }
 			else { hostScope = 'me'; }
@@ -445,6 +449,7 @@
 				reminders,
 				answers_in_host_email: answersInHostEmail,
 				answers_in_calendar_event: answersInCalendarEvent,
+				...acceptancePatch(acceptance),
 				// Not `|| null`: this form always saves the whole page state, so a blanked
 				// field must send '' to actually clear it. The API treats null as "leave
 				// unchanged" (for partial-PATCH callers), which would silently keep the old
@@ -1314,6 +1319,18 @@
 	</div>
 {/if}
 
+{#if activeTab === 'acceptance'}
+	<AcceptancePanel
+		bind:form={acceptance}
+		slug={slug ?? ''}
+		eventName={form.name}
+		inviteDelivery={form.invite_delivery}
+		calendarProvider={calStatus ? (calStatus.provider ?? '') : undefined}
+		emailReady={et?.email_ready !== false}
+		rsvpTrackingReady={et?.rsvp_tracking_ready === true}
+	/>
+{/if}
+
 {#if activeTab === 'questions'}
 	<QuestionsPanel slug={slug ?? ''} />
 {/if}
@@ -1322,7 +1339,7 @@
 	<EmbedPanel slug={et?.slug ?? ''} />
 {/if}
 
-{#if activeTab === 'general' || activeTab === 'hosts' || activeTab === 'notifications'}
+{#if activeTab === 'general' || activeTab === 'hosts' || activeTab === 'notifications' || activeTab === 'acceptance'}
 	<div class="sticky bottom-0 mt-4 flex justify-end border-t bg-background/90 py-3 backdrop-blur">
 		<Button onclick={saveET} disabled={etSaving}>
 			{etSaving ? $t('eventTypeEditor.saveInProgress') : $t('eventTypeEditor.save')}

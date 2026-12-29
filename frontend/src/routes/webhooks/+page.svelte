@@ -29,6 +29,7 @@
 		'booking.rescheduled',
 		'booking.rsvp',
 		'booking.reminder',
+		'booking.acceptance_nudge',
 		'recording.completed',
 		'transcript.ready',
 		'notes.ready'

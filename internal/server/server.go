@@ -195,6 +195,7 @@ func BuildHandler(ctx context.Context, cfg *config.Config, db *sql.DB, logger *s
 		// Notetaker jobs live in the handler package (they need LLM/S3/encKey).
 		wrk.RegisterHandler("notetaker.transcribe", h.JobNotetakerTranscribe)
 		wrk.RegisterHandler("notetaker.summarize", h.JobNotetakerSummarize)
+		wrk.RegisterHandler("acceptance.check", h.JobAcceptanceCheck)
 		go wrk.Run(ctx)
 		drain = wrk.Wait
 		logger.Info("webhook worker started")
@@ -564,6 +565,7 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("GET /manage/{token}", manageRL(h.ManagePage))
 	mux.HandleFunc("POST /manage/{token}/reschedule", manageRL(h.RescheduleByToken))
 	mux.HandleFunc("POST /manage/{token}/cancel", manageRL(h.CancelByToken))
+	mux.HandleFunc("POST /manage/{token}/accept", manageRL(h.AcceptByToken))
 
 	// Webhooks
 	mux.HandleFunc("POST /v1/webhooks", h.RequireAuth(h.CreateWebhook))

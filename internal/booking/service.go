@@ -302,6 +302,47 @@ func (s *Service) CancelByID(ctx context.Context, id, reason string) error {
 	return nil
 }
 
+// CancelUnaccepted cancels a booking whose booker never accepted the invite, and reports
+// whether it did. It does nothing when the booking was accepted, cancelled or moved from
+// startAt since the caller looked: the conditions and the write share one transaction, so an
+// acceptance that arrives meanwhile always wins.
+func (s *Service) CancelUnaccepted(ctx context.Context, id string, startAt time.Time, reason string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("booking: cancel unaccepted: begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	b, err := scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, id))
+	if err != nil {
+		return false, err
+	}
+	if b.Status != "confirmed" || !b.StartAt.Equal(startAt) {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE bookings SET status = 'cancelled', cancellation_reason = ?, updated_at = ?
+		WHERE id = ? AND NOT EXISTS (
+			SELECT 1 FROM booking_attendees
+			WHERE booking_id = bookings.id AND is_organizer = 1 AND rsvp_status = 'accepted')`,
+		reason, sqlTime(time.Now()), id)
+	if err != nil {
+		return false, fmt.Errorf("booking: cancel unaccepted: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("booking: cancel unaccepted rows: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("booking: cancel unaccepted: commit: %w", err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	s.clearNeedsSync(ctx, id)
+	return true, nil
+}
+
 // bookingColumns is the column list scanBooking expects, in order — shared by every
 // query that loads a full Booking, so a schema change (a column added/removed) is
 // one edit instead of five.

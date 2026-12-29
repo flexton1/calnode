@@ -47,6 +47,9 @@ func SamplePayload(format, event string, fields []string) any {
 		booking.core.RSVPStatus = "accepted"
 	case "booking.reminder":
 		booking.core.HoursBefore = 24
+	case "booking.acceptance_nudge":
+		booking.core.RSVPStatus = "needs-action"
+		booking.core.NudgeNumber = 1
 	}
 	_, payload := renderPayload(format, event, createdAt, hostID, booking, ValidFields(fields))
 	return payload

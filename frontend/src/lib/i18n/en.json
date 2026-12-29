@@ -1627,6 +1627,7 @@
 			"general": "General",
 			"hosts": "Hosts",
 			"notifications": "Notifications",
+			"acceptance": "Acceptance",
 			"questions": "Questions",
 			"embed": "Embed"
 		},
@@ -1865,6 +1866,44 @@
 				"reminder": "Reminder: {name} is coming up"
 			},
 			"smtpNotConfiguredLink": "configure it in Settings"
+		},
+		"acceptance": {
+			"title": "Invite acceptance",
+			"enable": "Nudge guests who haven't accepted the invite",
+			"enableHint": "After a booking, Calnode checks the host's Google or Microsoft calendar to see whether the guest accepted. If not, it emails them a short reminder. It stops as soon as they accept or press \"Yes, I'll be there\" in the email. Applies to bookings made or moved from now on.",
+			"nudges": "When to nudge",
+			"nudgesHint": "Each time, Calnode checks the calendar first and only writes to guests who haven't accepted.",
+			"afterBooking": "after the booking",
+			"afterPrevious": "after the previous nudge",
+			"addNudge": "+ Add nudge",
+			"removeNudge": "Remove nudge",
+			"cancel": "Cancel the booking if they still haven't accepted",
+			"cancelDelay": "after the last nudge",
+			"cancelHint": "The last nudge tells the guest this will happen. \"Maybe\" and \"No\" count as not accepted. Never cancelled: paid bookings, calls that start before this check or less than an hour after it, and bookings whose answer Calnode can't read.",
+			"daytime": "Only between 8:00 and 21:00 in the guest's timezone",
+			"daytimeHint": "Nudges and cancellations that fall at night wait until the next morning.",
+			"option": {
+				"15": "15 minutes",
+				"30": "30 minutes",
+				"60": "1 hour",
+				"120": "2 hours",
+				"180": "3 hours",
+				"240": "4 hours",
+				"360": "6 hours",
+				"720": "12 hours",
+				"1440": "1 day",
+				"2880": "2 days"
+			},
+			"optionMinutes": "{minutes} minutes",
+			"email": "Nudge email",
+			"subjectPlaceholder": "Please confirm: {name}",
+			"messageHint": "Added below the standard text, which is translated for each guest.",
+			"testHint": "Save first: the test uses the saved text.",
+			"otherChannels": "To also send a text or LinkedIn message, add a webhook for booking.acceptance_nudge under {webhooks} and connect it to your messaging tool.",
+			"otherChannelsLink": "Webhooks",
+			"warnEmail": "Email isn't set up, so no nudge emails go out and nothing is cancelled. Set it up in {email}.",
+			"warnEmailLink": "Settings → Email",
+			"warnUnreadable": "With the current invite settings, Calnode can't see whether guests accepted. They are still asked to confirm with the button in the email, but nothing is cancelled automatically."
 		},
 		"transfer": {
 			"title": "Transfer ownership",

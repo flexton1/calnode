@@ -1627,6 +1627,7 @@
 			"general": "Allgemein",
 			"hosts": "Gastgeber",
 			"notifications": "Benachrichtigungen",
+			"acceptance": "Zusagen",
 			"questions": "Fragen",
 			"embed": "Einbettung"
 		},
@@ -1865,6 +1866,44 @@
 				"reminder": "Erinnerung: {name} steht bevor"
 			},
 			"smtpNotConfiguredLink": "richten Sie es in den Einstellungen ein"
+		},
+		"acceptance": {
+			"title": "Annahme der Einladung",
+			"enable": "Gäste erinnern, die die Einladung noch nicht angenommen haben",
+			"enableHint": "Nach einer Buchung prüft Calnode im Google- oder Microsoft-Kalender des Gastgebers, ob der Gast angenommen hat. Falls nicht, erhält er eine kurze Erinnerung per E-Mail. Das endet, sobald er annimmt oder in der E-Mail auf „Ja, ich bin dabei“ klickt. Gilt für Buchungen, die ab jetzt erstellt oder verschoben werden.",
+			"nudges": "Zeitpunkte der Erinnerungen",
+			"nudgesHint": "Calnode prüft jedes Mal zuerst den Kalender und schreibt nur Gästen, die noch nicht angenommen haben.",
+			"afterBooking": "nach der Buchung",
+			"afterPrevious": "nach der vorherigen Erinnerung",
+			"addNudge": "+ Erinnerung hinzufügen",
+			"removeNudge": "Erinnerung entfernen",
+			"cancel": "Buchung stornieren, wenn weiterhin keine Annahme vorliegt",
+			"cancelDelay": "nach der letzten Erinnerung",
+			"cancelHint": "Die letzte Erinnerung kündigt das dem Gast an. „Vielleicht“ und „Nein“ gelten als nicht angenommen. Nie storniert werden bezahlte Buchungen, Termine, die vor dieser Prüfung oder weniger als eine Stunde danach beginnen, und Buchungen, deren Antwort Calnode nicht lesen kann.",
+			"daytime": "Nur zwischen 8:00 und 21:00 Uhr in der Zeitzone des Gastes",
+			"daytimeHint": "Erinnerungen und Stornierungen, die in die Nacht fallen, warten bis zum nächsten Morgen.",
+			"option": {
+				"15": "15 Minuten",
+				"30": "30 Minuten",
+				"60": "1 Stunde",
+				"120": "2 Stunden",
+				"180": "3 Stunden",
+				"240": "4 Stunden",
+				"360": "6 Stunden",
+				"720": "12 Stunden",
+				"1440": "1 Tag",
+				"2880": "2 Tage"
+			},
+			"optionMinutes": "{minutes} Minuten",
+			"email": "Erinnerungs-E-Mail",
+			"subjectPlaceholder": "Bitte bestätigen: {name}",
+			"messageHint": "Steht unter dem Standardtext, der für jeden Gast übersetzt wird.",
+			"testHint": "Zuerst speichern: Der Test verwendet den gespeicherten Text.",
+			"otherChannels": "Um zusätzlich eine SMS oder LinkedIn-Nachricht zu senden, legen Sie unter {webhooks} einen Webhook für booking.acceptance_nudge an und verbinden ihn mit Ihrem Nachrichtendienst.",
+			"otherChannelsLink": "Webhooks",
+			"warnEmail": "E-Mail ist nicht eingerichtet. Es werden keine Erinnerungen verschickt und nichts wird storniert. Einrichten unter {email}.",
+			"warnEmailLink": "Einstellungen → E-Mail",
+			"warnUnreadable": "Mit den aktuellen Einladungseinstellungen kann Calnode nicht sehen, ob Gäste angenommen haben. Sie werden weiterhin gebeten, über die Schaltfläche in der E-Mail zu bestätigen, aber nichts wird automatisch storniert."
 		},
 		"transfer": {
 			"title": "Inhaberschaft übertragen",

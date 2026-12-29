@@ -53,6 +53,9 @@ type managePageData struct {
 	OrganizerTZ     string
 	Status          string // "confirmed" or "cancelled"
 	TokenInvalid    bool   // token not found or expired
+	// AcceptState shows the "Yes, I'll be there" button (acceptPending), a line saying the
+	// booker already confirmed (acceptAccepted), or nothing ("").
+	AcceptState string
 	// Tracking
 	HeadHTML         template.HTML
 	DataLayerEnabled bool
@@ -164,6 +167,7 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		CurrentStartISO:  b.StartAt.UTC().Format(time.RFC3339),
 		OrganizerTZ:      orgTZ,
 		Status:           b.Status,
+		AcceptState:      h.manageAcceptState(r.Context(), b),
 	}
 	h.renderManage(w, r, data, loc)
 }
@@ -299,6 +303,11 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 	// email data loaded below, the manage page, and the stored record all carry
 	// links valid past the new end (#98). Same room, new expiry.
 	h.remintLiveKitLinks(ctx, &bCopy)
+
+	// Before the new invite goes out, so a quick answer to it is not cleared.
+	if err := h.restartAcceptanceChecks(ctx, &bCopy); err != nil {
+		h.logger.Error("reschedule: restart acceptance checks", "error", err, "booking_id", bCopy.ID)
+	}
 
 	d, err := h.loadCancellationData(ctx, &bCopy)
 	if err != nil {

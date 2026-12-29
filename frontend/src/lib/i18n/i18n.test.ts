@@ -31,7 +31,9 @@ const LINKED_SENTENCES: Record<string, string[]> = {
 	'eventTypeEditor.invite.hint.calnode': ['email'],
 	'eventTypeEditor.invite.emailNotSetup': ['email'],
 	'eventTypeEditor.price.hint': ['stripe'],
-	'eventTypeEditor.notifications.smtpNotConfigured': ['smtp']
+	'eventTypeEditor.notifications.smtpNotConfigured': ['smtp'],
+	'eventTypeEditor.acceptance.otherChannels': ['webhooks'],
+	'eventTypeEditor.acceptance.warnEmail': ['email']
 };
 
 const LINK_TEXT_KEYS = [
@@ -51,7 +53,9 @@ const LINK_TEXT_KEYS = [
 	'settings.zoom.zoomDocs',
 	'eventTypeEditor.invite.settingsEmailLink',
 	'eventTypeEditor.price.stripeLink',
-	'eventTypeEditor.notifications.smtpNotConfiguredLink'
+	'eventTypeEditor.notifications.smtpNotConfiguredLink',
+	'eventTypeEditor.acceptance.otherChannelsLink',
+	'eventTypeEditor.acceptance.warnEmailLink'
 ];
 
 function flatten(obj: unknown, prefix = ''): Record<string, string> {

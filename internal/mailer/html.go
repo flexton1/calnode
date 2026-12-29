@@ -167,6 +167,21 @@ var htmlReminderOrg = content(`{{define "content"}}
 {{template "note" .}}
 {{end}}`)
 
+var htmlAcceptanceOrg = content(`{{define "content"}}
+<p style="margin:0 0 4px;">{{.Tf "email_greeting" .OrganizerName}}</p>
+<p style="margin:0 0 20px;color:#52525b;">{{.T "email_acceptance_lead"}} {{if .AcceptInInvite}}{{.T "email_acceptance_ask_invite"}}{{else}}{{.T "email_acceptance_ask_button"}}{{end}}</p>
+{{if .CancelsUnlessAccepted}}<p style="margin:0 0 20px;font-weight:500;">{{.T "email_acceptance_cancel_notice"}}</p>{{end}}
+{{if .ManageURL}}<a href="{{.ManageURL}}" style="display:block;text-align:center;text-decoration:none;background:#18181b;color:#ffffff;font-size:14px;font-weight:500;padding:11px 16px;border-radius:8px;margin-bottom:20px;">{{.T "accept_booking"}}</a>{{end}}
+{{template "cardOpen" .}}
+<tr>` + labelTD + `{{.T "email_label_event"}}</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.EventTypeName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_with"}}</td>` + valueTD + `{{.HostName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_when"}}</td>` + valueTD + `{{.WhenFmt}}</td></tr>
+{{if .LocationValue}}<tr>` + labelTD + `{{.T "email_label_location"}}</td><td style="padding:5px 0;vertical-align:top;word-break:break-word;">{{.LocationValue}}</td></tr>{{end}}
+{{template "cardClose" .}}
+{{template "ref" .}}
+{{template "note" .}}
+{{end}}`)
+
 // htmlByType maps RenderBody email types to their HTML template (attendee-facing).
 func htmlByType(emailType string) *template.Template {
 	switch emailType {
@@ -178,6 +193,8 @@ func htmlByType(emailType string) *template.Template {
 		return htmlRescheduleOrg
 	case "reminder":
 		return htmlReminderOrg
+	case "acceptance":
+		return htmlAcceptanceOrg
 	}
 	return nil
 }

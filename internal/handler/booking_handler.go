@@ -806,7 +806,7 @@ type bookingJSON struct {
 	// "none" (nobody; the integration sends its own). Always present, so an integration
 	// can tell whether the booker already holds an invite.
 	InviteDelivery string `json:"invite_delivery" jsonschema:"who sent the booker's calendar invite: calendar (the host's calendar), calnode (Calnode's own email), or none (no invite was sent)"`
-	// RSVPStatus is the booker's answer to a Calnode-sent invite ("accepted", "declined",
+	// RSVPStatus is the booker's answer to the invite ("accepted", "declined",
 	// "tentative"), absent until one arrives. Admin list views only.
 	RSVPStatus string         `json:"rsvp_status,omitempty"`
 	Attendees  []attendeeJSON `json:"attendees,omitempty"`
@@ -1655,6 +1655,9 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	if err := h.enqueueBookingReminders(ctx, b.EventTypeID, b.ID, b.StartAt); err != nil {
 		h.logger.Error("enqueue reminders", "error", err, "booking_id", b.ID)
 	}
+	if err := h.startAcceptanceChecks(ctx, b); err != nil {
+		h.logger.Error("start acceptance checks", "error", err, "booking_id", b.ID)
+	}
 	bData := mailer.BookingData{
 		BookingID:         b.ID,
 		EventTypeName:     in.EventTypeName,
@@ -2001,7 +2004,8 @@ func (h *Handler) enrichBookings(ctx context.Context, bookings []booking.Booking
 		}
 	}
 
-	// The booker's RSVP to a Calnode-sent invite, once one has arrived.
+	// The booker's answer to the invite, once one is known: a reply to a Calnode-sent
+	// invite, or what an acceptance check found (acceptance.go).
 	if err := h.scanPairs(ctx, bookingRSVPQuery, ids, func(bid, val string) {
 		if i, ok := idxByID[bid]; ok {
 			items[i].RSVPStatus = val
@@ -2214,6 +2218,13 @@ func (h *Handler) DeleteBooking(w http.ResponseWriter, r *http.Request) {
 // written. Shared by the admin (CancelBooking) and manage-link (CancelByToken)
 // cancel paths so both fan out across all hosts (Group bookings).
 func (h *Handler) cancelSideEffects(b booking.Booking) {
+	h.cancelSideEffectsWithReason(b, "")
+}
+
+// cancelSideEffectsWithReason is cancelSideEffects with a different reason in the attendee's
+// email, for a reason Calnode wrote itself: hosts read the stored one in the operator's
+// language, the attendee reads theirs. "" shows the stored reason to both.
+func (h *Handler) cancelSideEffectsWithReason(b booking.Booking, attendeeReason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d, err := h.loadCancellationData(ctx, &b)
@@ -2283,6 +2294,9 @@ func (h *Handler) cancelSideEffects(b booking.Booking) {
 	}
 	h.applyInviteDelivery(ctx, &d, b.InviteDelivery, b.HostID)
 	d.ICSSequence = int(b.UpdatedAt.Unix())
+	if attendeeReason != "" {
+		d.CancellationReason = attendeeReason
+	}
 	if primaryPrefs.NotifyCancellation {
 		if err := mailer.SendCancellationToAttendee(ctx, h.mailer, d); err != nil {
 			h.logger.Error("booking cancellation email (attendee)", "error", err, "booking_id", b.ID)

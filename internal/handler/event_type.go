@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -81,9 +82,18 @@ type eventTypeJSON struct {
 	SubjCancellation *string `json:"subj_cancellation"`
 	SubjReschedule   *string `json:"subj_reschedule"`
 	SubjReminder     *string `json:"subj_reminder"`
-	PriceCents       int     `json:"price_cents"` // 0 = free
-	Currency         string  `json:"currency"`    // ISO 4217, lowercase (e.g. "usd")
-	Reminders        []int   `json:"reminders"`   // hours_before values
+	// Invite acceptance checks (acceptance.go): nudge a booker who has not accepted the
+	// invite, then optionally cancel. Nudge minutes count from the booking for the first,
+	// from the nudge before for the rest; cancel_after counts from the last nudge, 0 = never.
+	AcceptanceEnabled     bool    `json:"acceptance_enabled"`
+	AcceptanceNudges      []int   `json:"acceptance_nudge_minutes"`
+	AcceptanceCancelAfter int     `json:"acceptance_cancel_after_minutes"`
+	AcceptanceDaytimeOnly bool    `json:"acceptance_daytime_only"`
+	MsgAcceptance         *string `json:"msg_acceptance"`
+	SubjAcceptance        *string `json:"subj_acceptance"`
+	PriceCents            int     `json:"price_cents"` // 0 = free
+	Currency              string  `json:"currency"`    // ISO 4217, lowercase (e.g. "usd")
+	Reminders             []int   `json:"reminders"`   // hours_before values
 	// Archived is true when the event type has been archived — hidden from the default
 	// list, with is_active forced off so it stops taking bookings. Reversible.
 	Archived bool `json:"archived"`
@@ -109,6 +119,10 @@ type eventTypeJSON struct {
 	// after the event type switched to Calnode-sent invites: bookers get no invite until
 	// Settings → Email is fixed, so the editor warns.
 	InviteSenderReady bool `json:"invite_sender_ready"`
+	// EmailReady and RSVPTrackingReady, on the same GET, tell the editor whether acceptance
+	// nudges can be emailed, and whether answers to Calnode-sent invites can be read.
+	EmailReady        bool `json:"email_ready"`
+	RSVPTrackingReady bool `json:"rsvp_tracking_ready"`
 }
 
 type rowScanner interface {
@@ -124,7 +138,8 @@ func scanEventType(s rowScanner) (*eventTypeJSON, error) {
 func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting, redirectURL sql.NullString
-	var subjConf, subjCancel, subjResched, subjRemind sql.NullString
+	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept sql.NullString
+	var nudges string
 	var isActive, showTaken, showNext, answersInHostEmail, redirectWithID, answersInCalendar int
 	var visibilityRaw string
 
@@ -140,6 +155,8 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&subjConf, &subjCancel, &subjResched, &subjRemind,
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
 		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar,
+		&et.AcceptanceEnabled, &nudges, &et.AcceptanceCancelAfter, &et.AcceptanceDaytimeOnly,
+		&msgAccept, &subjAccept,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -192,6 +209,15 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	if subjRemind.Valid {
 		et.SubjReminder = &subjRemind.String
 	}
+	if msgAccept.Valid {
+		et.MsgAcceptance = &msgAccept.String
+	}
+	if subjAccept.Valid {
+		et.SubjAcceptance = &subjAccept.String
+	}
+	if err := json.Unmarshal([]byte(nudges), &et.AcceptanceNudges); err != nil {
+		return nil, fmt.Errorf("parse acceptance_nudge_minutes: %w", err)
+	}
 	et.Reminders = []int{} // initialise to non-nil so JSON encodes as [] not null
 	return &et, nil
 }
@@ -206,7 +232,9 @@ const etColumns = `id, slug, name, description,
 	msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, msg_greeting,
 	subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 	price_cents, currency, invite_delivery, display_order,
-	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event`
+	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event,
+	acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
+	msg_acceptance, subj_acceptance`
 
 // selectETCols fetches a single event type without the caller-relative columns.
 const selectETCols = "SELECT " + etColumns + " FROM event_types"
@@ -553,6 +581,8 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	et.InviteSenderReady = h.inviteSenderReady(r.Context())
+	et.EmailReady = h.isEmailEnabled()
+	et.RSVPTrackingReady = h.rsvpAddress(r.Context()) != ""
 	if err := h.loadReminders(r.Context(), et.ID, et); err != nil {
 		h.logger.ErrorContext(r.Context(), "get event type: load reminders", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -562,44 +592,50 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchEventTypeRequest struct {
-	Slug                *string `json:"slug,omitempty" jsonschema:"new URL slug; may only be changed before the first booking"`
-	Name                *string `json:"name,omitempty"`
-	DisplayOrder        *int    `json:"display_order,omitempty"`
-	Description         *string `json:"description,omitempty"`
-	DurationMinutes     *int    `json:"duration_minutes,omitempty"`
-	SlotIntervalMinutes *int    `json:"slot_interval_minutes,omitempty"`
-	LocationType        *string `json:"location_type,omitempty"`
-	LocationValue       *string `json:"location_value,omitempty"`
-	RoutingMode         *string `json:"routing_mode,omitempty" jsonschema:"fixed, round_robin, or collective"`
-	RRStrategy          *string `json:"rr_strategy,omitempty" jsonschema:"even, soonest, or priority"`
-	BufferBeforeMinutes *int    `json:"buffer_before_minutes,omitempty"`
-	BufferAfterMinutes  *int    `json:"buffer_after_minutes,omitempty"`
-	MinNoticeMinutes    *int    `json:"min_notice_minutes,omitempty"`
-	MaxFutureDays       *int    `json:"max_future_days,omitempty" jsonschema:"maximum days ahead, or 0 for unlimited"`
-	MaxActiveBookings   *int    `json:"max_active_bookings,omitempty" jsonschema:"per attendee email, or 0 for unlimited"`
-	IsActive            *bool   `json:"is_active,omitempty"`
-	Visibility          *string `json:"visibility,omitempty" jsonschema:"public, unlisted, or private"`
-	AllowPhoneCall      *bool   `json:"allow_phone_call,omitempty"`
-	ShowTakenSlots      *bool   `json:"show_taken_slots,omitempty"`
-	AnswersInHostEmail  *bool   `json:"answers_in_host_email,omitempty"`
-	AnswersInCalendar   *bool   `json:"answers_in_calendar_event,omitempty"`
-	ShowNextAvailable   *bool   `json:"show_next_available,omitempty"`
-	InviteDelivery      *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
-	RedirectURL         *string `json:"redirect_url,omitempty" jsonschema:"HTTPS destination after confirmation; use an empty string to clear it"`
-	RedirectWithID      *bool   `json:"redirect_with_booking_id,omitempty"`
-	Archived            *bool   `json:"archived,omitempty"`
-	MsgConfirmation     *string `json:"msg_confirmation,omitempty"`
-	MsgCancellation     *string `json:"msg_cancellation,omitempty"`
-	MsgReschedule       *string `json:"msg_reschedule,omitempty"`
-	MsgReminder         *string `json:"msg_reminder,omitempty"`
-	MsgGreeting         *string `json:"msg_greeting,omitempty"`
-	SubjConfirmation    *string `json:"subj_confirmation,omitempty"`
-	SubjCancellation    *string `json:"subj_cancellation,omitempty"`
-	SubjReschedule      *string `json:"subj_reschedule,omitempty"`
-	SubjReminder        *string `json:"subj_reminder,omitempty"`
-	PriceCents          *int    `json:"price_cents,omitempty" jsonschema:"price in cents, or 0 for free"`
-	Currency            *string `json:"currency,omitempty" jsonschema:"lowercase ISO 4217 currency code such as usd"`
-	Reminders           *[]int  `json:"reminders,omitempty" jsonschema:"reminder lead times in hours, or an empty list to clear all reminders"`
+	Slug                  *string `json:"slug,omitempty" jsonschema:"new URL slug; may only be changed before the first booking"`
+	Name                  *string `json:"name,omitempty"`
+	DisplayOrder          *int    `json:"display_order,omitempty"`
+	Description           *string `json:"description,omitempty"`
+	DurationMinutes       *int    `json:"duration_minutes,omitempty"`
+	SlotIntervalMinutes   *int    `json:"slot_interval_minutes,omitempty"`
+	LocationType          *string `json:"location_type,omitempty"`
+	LocationValue         *string `json:"location_value,omitempty"`
+	RoutingMode           *string `json:"routing_mode,omitempty" jsonschema:"fixed, round_robin, or collective"`
+	RRStrategy            *string `json:"rr_strategy,omitempty" jsonschema:"even, soonest, or priority"`
+	BufferBeforeMinutes   *int    `json:"buffer_before_minutes,omitempty"`
+	BufferAfterMinutes    *int    `json:"buffer_after_minutes,omitempty"`
+	MinNoticeMinutes      *int    `json:"min_notice_minutes,omitempty"`
+	MaxFutureDays         *int    `json:"max_future_days,omitempty" jsonschema:"maximum days ahead, or 0 for unlimited"`
+	MaxActiveBookings     *int    `json:"max_active_bookings,omitempty" jsonschema:"per attendee email, or 0 for unlimited"`
+	IsActive              *bool   `json:"is_active,omitempty"`
+	Visibility            *string `json:"visibility,omitempty" jsonschema:"public, unlisted, or private"`
+	AllowPhoneCall        *bool   `json:"allow_phone_call,omitempty"`
+	ShowTakenSlots        *bool   `json:"show_taken_slots,omitempty"`
+	AnswersInHostEmail    *bool   `json:"answers_in_host_email,omitempty"`
+	AnswersInCalendar     *bool   `json:"answers_in_calendar_event,omitempty"`
+	ShowNextAvailable     *bool   `json:"show_next_available,omitempty"`
+	InviteDelivery        *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
+	RedirectURL           *string `json:"redirect_url,omitempty" jsonschema:"HTTPS destination after confirmation; use an empty string to clear it"`
+	RedirectWithID        *bool   `json:"redirect_with_booking_id,omitempty"`
+	Archived              *bool   `json:"archived,omitempty"`
+	MsgConfirmation       *string `json:"msg_confirmation,omitempty"`
+	MsgCancellation       *string `json:"msg_cancellation,omitempty"`
+	MsgReschedule         *string `json:"msg_reschedule,omitempty"`
+	MsgReminder           *string `json:"msg_reminder,omitempty"`
+	MsgGreeting           *string `json:"msg_greeting,omitempty"`
+	SubjConfirmation      *string `json:"subj_confirmation,omitempty"`
+	SubjCancellation      *string `json:"subj_cancellation,omitempty"`
+	SubjReschedule        *string `json:"subj_reschedule,omitempty"`
+	SubjReminder          *string `json:"subj_reminder,omitempty"`
+	AcceptanceEnabled     *bool   `json:"acceptance_enabled,omitempty" jsonschema:"check whether the booker accepted the calendar invite and email them if not"`
+	AcceptanceNudges      *[]int  `json:"acceptance_nudge_minutes,omitempty" jsonschema:"1 to 5 delays in minutes: the first counts from the booking, each later one from the nudge before it"`
+	AcceptanceCancelAfter *int    `json:"acceptance_cancel_after_minutes,omitempty" jsonschema:"minutes after the last nudge to cancel a booking that is still not accepted, or 0 to never cancel"`
+	AcceptanceDaytimeOnly *bool   `json:"acceptance_daytime_only,omitempty" jsonschema:"only nudge and cancel between 08:00 and 21:00 in the booker's timezone"`
+	MsgAcceptance         *string `json:"msg_acceptance,omitempty"`
+	SubjAcceptance        *string `json:"subj_acceptance,omitempty"`
+	PriceCents            *int    `json:"price_cents,omitempty" jsonschema:"price in cents, or 0 for free"`
+	Currency              *string `json:"currency,omitempty" jsonschema:"lowercase ISO 4217 currency code such as usd"`
+	Reminders             *[]int  `json:"reminders,omitempty" jsonschema:"reminder lead times in hours, or an empty list to clear all reminders"`
 }
 
 // PatchEventType handles PATCH /v1/event-types/{slug}.
@@ -831,6 +867,19 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		set("msg_greeting", nullableString(*req.MsgGreeting))
 	}
+	if req.MsgAcceptance != nil {
+		if len(*req.MsgAcceptance) > maxMsgLen {
+			h.writeError(w, http.StatusBadRequest, "msg_acceptance exceeds 2000 characters")
+			return
+		}
+		set("msg_acceptance", nullableString(*req.MsgAcceptance))
+	}
+	if req.AcceptanceEnabled != nil {
+		set("acceptance_enabled", *req.AcceptanceEnabled)
+	}
+	if req.AcceptanceDaytimeOnly != nil {
+		set("acceptance_daytime_only", *req.AcceptanceDaytimeOnly)
+	}
 	const maxSubjLen = 200
 	for _, s := range []struct {
 		col string
@@ -840,6 +889,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		{"subj_cancellation", req.SubjCancellation},
 		{"subj_reschedule", req.SubjReschedule},
 		{"subj_reminder", req.SubjReminder},
+		{"subj_acceptance", req.SubjAcceptance},
 	} {
 		if s.val == nil {
 			continue
@@ -854,10 +904,12 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	// Look up the event type ID, owner + current location (needed for reminder upsert,
 	// to verify the caller may edit it, and to validate the effective online-meeting
 	// location below).
-	var etID, ownerID, curLocType, curLocVal, curInviteDelivery, curRedirectURL string
+	var etID, ownerID, curLocType, curLocVal, curInviteDelivery, curRedirectURL, curNudges string
+	var curCancelAfter int
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id, user_id, location_type, COALESCE(location_value, ''), invite_delivery, COALESCE(redirect_url, '') FROM event_types WHERE slug = ?`, slug).
-		Scan(&etID, &ownerID, &curLocType, &curLocVal, &curInviteDelivery, &curRedirectURL)
+		`SELECT id, user_id, location_type, COALESCE(location_value, ''), invite_delivery, COALESCE(redirect_url, ''),
+		        acceptance_nudge_minutes, acceptance_cancel_after_minutes FROM event_types WHERE slug = ?`, slug).
+		Scan(&etID, &ownerID, &curLocType, &curLocVal, &curInviteDelivery, &curRedirectURL, &curNudges, &curCancelAfter)
 	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, ownerID)) {
 		h.writeError(w, http.StatusNotFound, "event type not found")
 		return
@@ -932,6 +984,24 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		} else {
 			set("redirect_url", v)
 		}
+	}
+
+	// Acceptance timings: validated on change, for the same reason.
+	if req.AcceptanceNudges != nil {
+		if nudges, _ := json.Marshal(*req.AcceptanceNudges); string(nudges) != curNudges {
+			if err := validAcceptanceNudges(*req.AcceptanceNudges); err != nil {
+				h.writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			set("acceptance_nudge_minutes", string(nudges))
+		}
+	}
+	if req.AcceptanceCancelAfter != nil && *req.AcceptanceCancelAfter != curCancelAfter {
+		if err := validAcceptanceCancelAfter(*req.AcceptanceCancelAfter); err != nil {
+			h.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		set("acceptance_cancel_after_minutes", *req.AcceptanceCancelAfter)
 	}
 
 	// Keep the rename check and all settings writes together, including a

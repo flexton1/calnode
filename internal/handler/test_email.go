@@ -21,7 +21,7 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 
 	var req struct {
-		Type string `json:"type"` // confirmation | cancellation | reschedule | reminder
+		Type string `json:"type"` // confirmation | cancellation | reschedule | reminder | acceptance
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -29,10 +29,10 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	validTypes := map[string]bool{
 		"confirmation": true, "cancellation": true,
-		"reschedule": true, "reminder": true,
+		"reschedule": true, "reminder": true, "acceptance": true,
 	}
 	if !validTypes[req.Type] {
-		h.writeError(w, http.StatusBadRequest, "type must be one of: confirmation, cancellation, reschedule, reminder")
+		h.writeError(w, http.StatusBadRequest, "type must be one of: confirmation, cancellation, reschedule, reminder, acceptance")
 		return
 	}
 
@@ -41,18 +41,19 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	var ownerID, ownerName, ownerEmail, etName string
 	var durationMinutes int
 	var locVal, msgConf, msgCancel, msgResched, msgRemind sql.NullString
-	var subjConf, subjCancel, subjResched, subjRemind sql.NullString
+	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept sql.NullString
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT et.user_id, u.name, u.email,
 		       et.name, et.duration_minutes, et.location_value,
 		       et.msg_confirmation, et.msg_cancellation, et.msg_reschedule, et.msg_reminder,
-		       et.subj_confirmation, et.subj_cancellation, et.subj_reschedule, et.subj_reminder
+		       et.subj_confirmation, et.subj_cancellation, et.subj_reschedule, et.subj_reminder,
+		       et.msg_acceptance, et.subj_acceptance
 		FROM event_types et
 		JOIN users u ON u.id = et.user_id
 		WHERE et.slug = ?`, slug).
 		Scan(&ownerID, &ownerName, &ownerEmail, &etName, &durationMinutes, &locVal,
 			&msgConf, &msgCancel, &msgResched, &msgRemind,
-			&subjConf, &subjCancel, &subjResched, &subjRemind)
+			&subjConf, &subjCancel, &subjResched, &subjRemind, &msgAccept, &subjAccept)
 	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, ownerID)) {
 		h.writeError(w, http.StatusNotFound, "event type not found")
 		return
@@ -81,6 +82,8 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		customNote, customSubject = msgResched.String, subjResched.String
 	case "reminder":
 		customNote, customSubject = msgRemind.String, subjRemind.String
+	case "acceptance":
+		customNote, customSubject = msgAccept.String, subjAccept.String
 	}
 
 	// Build placeholder booking data. The sample date is tomorrow at 14:00 UTC.
@@ -107,6 +110,11 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		BaseURL:           h.publicURL(),
 		CustomNote:        customNote,
 		SubjectOverride:   customSubject,
+		AcceptInInvite:    true,
+	}
+	if req.Type == "acceptance" {
+		// This email is about its button, so the sample shows one; there is no booking behind it.
+		d.ManageURL = h.publicURL() + "/manage/preview-test"
 	}
 	h.applyBranding(r.Context(), &d)
 

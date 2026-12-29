@@ -53,6 +53,11 @@ type BookingData struct {
 	// hold the booker as a guest, or editing the entry there could re-invite them from the
 	// host's personal account - the very thing Calnode-sent invites avoid.
 	ICSWithoutAttendee bool
+	// AcceptInInvite and CancelsUnlessAccepted shape the acceptance nudge: whether pressing
+	// Accept in the calendar invite is something Calnode can see (else only the button is
+	// offered), and whether the booking is cancelled if the attendee does nothing.
+	AcceptInInvite        bool
+	CancelsUnlessAccepted bool
 	// Branding — instance-wide, threaded in by the handler. BrandName is the
 	// wordmark/footer name (falls back to "Calnode" when empty); LogoURL is an
 	// optional absolute https image shown in the HTML email header.
@@ -424,10 +429,19 @@ func SendReminder(ctx context.Context, m Mailer, d BookingData) error {
 	return nil
 }
 
+// SendAcceptanceNudge asks the attendee to accept an invite they have not answered.
+func SendAcceptanceNudge(ctx context.Context, m Mailer, d BookingData) error {
+	subject, text, html, _ := RenderBody("acceptance", d)
+	if err := m.Send(ctx, Message{To: []string{d.OrganizerEmail}, Subject: subject, Text: text, HTML: html}); err != nil {
+		return fmt.Errorf("mailer: acceptance nudge: %w", err)
+	}
+	return nil
+}
+
 // RenderBody renders the attendee-facing email for emailType and returns the
 // subject, plain-text body, and HTML body. Returns ok=false for unrecognised
 // emailType values. Valid types: "confirmation", "cancellation", "reschedule",
-// "reminder".
+// "reminder", "acceptance".
 func RenderBody(emailType string, d BookingData) (subject, body, html string, ok bool) {
 	var def string
 	var textTmpl *template.Template
@@ -440,6 +454,8 @@ func RenderBody(emailType string, d BookingData) (subject, body, html string, ok
 		def, textTmpl = d.Tf("email_subject_rescheduled", d.EventTypeName), rescheduleOrgTmpl
 	case "reminder":
 		def, textTmpl = d.Tf("email_subject_reminder", d.EventTypeName), reminderOrgTmpl
+	case "acceptance":
+		def, textTmpl = d.Tf("email_subject_acceptance", d.EventTypeName), acceptanceOrgTmpl
 	default:
 		return "", "", "", false
 	}
@@ -581,6 +597,30 @@ var rescheduleHostTmpl = template.Must(template.New("reschedule-host").Parse(
 {{.Tf "email_booking_reference" .BookingID}}
 
 — Calnode
+`))
+
+var acceptanceOrgTmpl = template.Must(template.New("acceptance-org").Parse(
+	`{{.Tf "email_greeting" .OrganizerName}}
+
+{{.T "email_acceptance_lead"}} {{if .AcceptInInvite}}{{.T "email_acceptance_ask_invite"}}{{else}}{{.T "email_acceptance_ask_button"}}{{end}}
+{{if .CancelsUnlessAccepted}}
+{{.T "email_acceptance_cancel_notice"}}
+{{end}}{{if .ManageURL}}
+{{.T "accept_booking"}}:
+{{.ManageURL}}
+{{end}}
+{{.T "email_label_event"}}:    {{.EventTypeName}}
+{{.T "email_label_with"}}:     {{.HostName}}
+{{.T "email_label_start"}}:    {{.StartFmt}}
+{{.T "email_label_end"}}:      {{.EndFmt}}{{if .LocationValue}}
+{{.T "email_label_location"}}: {{.LocationValue}}{{end}}
+
+{{.Tf "email_booking_reference" .BookingID}}
+{{if .CustomNote}}
+---
+{{.CustomNote}}
+{{end}}
+— {{.Brand}}
 `))
 
 var reminderOrgTmpl = template.Must(template.New("reminder-org").Parse(
