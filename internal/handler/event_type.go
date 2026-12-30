@@ -10,6 +10,7 @@ import (
 
 	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -91,6 +92,7 @@ type eventTypeJSON struct {
 	AcceptanceCancelAfter int     `json:"acceptance_cancel_after_minutes"`
 	AcceptanceDaytimeOnly bool    `json:"acceptance_daytime_only"`
 	MsgAcceptance         *string `json:"msg_acceptance"`
+	MsgAcceptanceHTML     *string `json:"msg_acceptance_html,omitempty"`
 	SubjAcceptance        *string `json:"subj_acceptance"`
 	PriceCents            int     `json:"price_cents"` // 0 = free
 	Currency              string  `json:"currency"`    // ISO 4217, lowercase (e.g. "usd")
@@ -139,7 +141,7 @@ func scanEventType(s rowScanner) (*eventTypeJSON, error) {
 func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting, redirectURL sql.NullString
-	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept sql.NullString
+	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept, msgAcceptHTML sql.NullString
 	var nudges string
 	var isActive, showTaken, showNext, answersInHostEmail, redirectWithID, answersInCalendar int
 	var visibilityRaw string
@@ -157,7 +159,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
 		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar,
 		&et.AcceptanceEnabled, &nudges, &et.AcceptanceCancelAfter, &et.AcceptanceDaytimeOnly,
-		&msgAccept, &subjAccept, &et.CategoryID,
+		&msgAccept, &subjAccept, &et.CategoryID, &msgAcceptHTML,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -213,6 +215,9 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	if msgAccept.Valid {
 		et.MsgAcceptance = &msgAccept.String
 	}
+	if msgAcceptHTML.Valid {
+		et.MsgAcceptanceHTML = &msgAcceptHTML.String
+	}
 	if subjAccept.Valid {
 		et.SubjAcceptance = &subjAccept.String
 	}
@@ -237,8 +242,10 @@ const etColumns = `id, slug, name, description,
 	acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
 	msg_acceptance, subj_acceptance, category_id`
 
+const etDetailColumns = etColumns + ", msg_acceptance_html"
+
 // selectETCols fetches a single event type without the caller-relative columns.
-const selectETCols = "SELECT " + etColumns + " FROM event_types"
+const selectETCols = "SELECT " + etDetailColumns + " FROM event_types"
 
 // etOwnerColumns are the trailing columns the list and get queries add after
 // etColumns, scanned by scanEventTypeWithOwner.
@@ -254,14 +261,15 @@ const eventTypeOwnedOrHosted = `user_id = ? OR id IN (SELECT event_type_id FROM 
 // event_types.user_id, not host membership). The first parameter widens it to every
 // event type on the instance; ListEventTypes sets it only for an admin asking for
 // ?scope=all.
-const listEventTypesQuery = "SELECT " + etColumns + etOwnerColumns + `
+// Keep image data out of the event type list. The editor loads each template separately.
+const listEventTypesQuery = "SELECT " + etColumns + ", NULL" + etOwnerColumns + `
 FROM event_types
 WHERE ? = 1 OR ` + eventTypeOwnedOrHosted + `
 ORDER BY created_at`
 
 // getEventTypeQuery fetches one event type by slug if the user owns it, hosts it, or
 // is an admin (the first parameter), with the owner's id, name and email.
-const getEventTypeQuery = "SELECT " + etColumns + etOwnerColumns + `
+const getEventTypeQuery = "SELECT " + etDetailColumns + etOwnerColumns + `
 FROM event_types
 WHERE slug = ? AND (? = 1 OR ` + eventTypeOwnedOrHosted + `)`
 
@@ -642,6 +650,7 @@ type patchEventTypeRequest struct {
 	AcceptanceCancelAfter *int    `json:"acceptance_cancel_after_minutes,omitempty" jsonschema:"minutes after the last nudge to cancel a booking that is still not accepted, or 0 to never cancel"`
 	AcceptanceDaytimeOnly *bool   `json:"acceptance_daytime_only,omitempty" jsonschema:"only nudge and cancel between 08:00 and 21:00 in the booker's timezone"`
 	MsgAcceptance         *string `json:"msg_acceptance,omitempty"`
+	MsgAcceptanceHTML     *string `json:"msg_acceptance_html,omitempty"`
 	SubjAcceptance        *string `json:"subj_acceptance,omitempty"`
 	PriceCents            *int    `json:"price_cents,omitempty" jsonschema:"price in cents, or 0 for free"`
 	Currency              *string `json:"currency,omitempty" jsonschema:"lowercase ISO 4217 currency code such as usd"`
@@ -654,7 +663,8 @@ type patchEventTypeRequest struct {
 func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	slug := r.PathValue("slug")
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	// Include room for JSON escaping and the other event type settings.
+	r.Body = http.MaxBytesReader(w, r.Body, mailer.MaxAcceptanceHTMLBytes+(256<<10))
 
 	var req struct {
 		patchEventTypeRequest
@@ -890,13 +900,6 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 		set("msg_greeting", nullableString(*req.MsgGreeting))
 	}
-	if req.MsgAcceptance != nil {
-		if len(*req.MsgAcceptance) > maxMsgLen {
-			h.writeError(w, http.StatusBadRequest, "msg_acceptance exceeds 2000 characters")
-			return
-		}
-		set("msg_acceptance", nullableString(*req.MsgAcceptance))
-	}
 	if req.AcceptanceEnabled != nil {
 		set("acceptance_enabled", *req.AcceptanceEnabled)
 	}
@@ -941,6 +944,30 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		h.logger.ErrorContext(r.Context(), "patch event type: lookup id", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	var noteHTML string
+	if req.MsgAcceptanceHTML != nil {
+		var err error
+		noteHTML, err = mailer.SanitizeAcceptanceHTML(*req.MsgAcceptanceHTML)
+		if err != nil {
+			h.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if req.MsgAcceptance != nil {
+		maxAcceptanceText := maxMsgLen
+		if noteHTML != "" {
+			maxAcceptanceText = mailer.MaxAcceptanceMarkupBytes
+		}
+		if len(*req.MsgAcceptance) > maxAcceptanceText {
+			h.writeError(w, http.StatusBadRequest, fmt.Sprintf("msg_acceptance exceeds %d bytes", maxAcceptanceText))
+			return
+		}
+		set("msg_acceptance", nullableString(*req.MsgAcceptance))
+	}
+	// A plain-only edit from an older client replaces any previous rich message.
+	if req.MsgAcceptanceHTML != nil || req.MsgAcceptance != nil {
+		set("msg_acceptance_html", nullableString(noteHTML))
 	}
 
 	// Validate the location only when this patch actually CHANGES it, comparing what
@@ -1148,7 +1175,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The slug may have changed, so fetch the result by its stable ID.
-	row := h.db.QueryRowContext(r.Context(), "SELECT "+etColumns+", archived_at IS NOT NULL FROM event_types WHERE id = ?", etID)
+	row := h.db.QueryRowContext(r.Context(), "SELECT "+etDetailColumns+", archived_at IS NOT NULL FROM event_types WHERE id = ?", etID)
 	var archived bool
 	et, err := scanEventTypeRow(row, &archived)
 	if err != nil || et == nil {

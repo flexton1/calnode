@@ -43,19 +43,19 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	var owner hostDisplay
 	var durationMinutes int
 	var locVal, msgConf, msgCancel, msgResched, msgRemind sql.NullString
-	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept sql.NullString
+	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, msgAcceptHTML, subjAccept sql.NullString
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT u.id, u.name, u.email, COALESCE(u.avatar_url, ''),
 		       et.id, et.name, et.duration_minutes, et.location_value, et.routing_mode, et.invite_delivery,
 		       et.msg_confirmation, et.msg_cancellation, et.msg_reschedule, et.msg_reminder,
 		       et.subj_confirmation, et.subj_cancellation, et.subj_reschedule, et.subj_reminder,
-		       et.msg_acceptance, et.subj_acceptance
+		       et.msg_acceptance, et.msg_acceptance_html, et.subj_acceptance
 		FROM event_types et
 		JOIN users u ON u.id = et.user_id
 		WHERE et.slug = ?`, slug).
 		Scan(&owner.ID, &owner.Name, &ownerEmail, &owner.AvatarURL, &etID, &etName, &durationMinutes, &locVal, &routingMode, &inviteDelivery,
 			&msgConf, &msgCancel, &msgResched, &msgRemind,
-			&subjConf, &subjCancel, &subjResched, &subjRemind, &msgAccept, &subjAccept)
+			&subjConf, &subjCancel, &subjResched, &subjRemind, &msgAccept, &msgAcceptHTML, &subjAccept)
 	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, owner.ID)) {
 		h.writeError(w, http.StatusNotFound, "event type not found")
 		return
@@ -115,23 +115,20 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	brand := h.loadBranding(r.Context())
 	if req.Type == "acceptance" {
+		d.AcceptanceMessageHTML = msgAcceptHTML.String
 		d.Locale = i18n.Get(brand.FallbackLocale)
 		h.prepareAcceptancePreview(r.Context(), &d, etID, routingMode, inviteDelivery, owner)
 	}
 	brand.ApplyTo(&d, d.BaseURL)
 
-	subject, body, html, _ := mailer.RenderBody(req.Type, d)
-	if strings.HasPrefix(body, "(template render error:") {
-		h.logger.ErrorContext(r.Context(), "test email: template render failed", "body", body)
+	msg, _ := mailer.RenderBookingMessage(req.Type, d)
+	if strings.HasPrefix(msg.Text, "(template render error:") {
+		h.logger.ErrorContext(r.Context(), "test email: template render failed", "body", msg.Text)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if err := h.mailer.Send(r.Context(), mailer.Message{
-		To:      []string{user.Email},
-		Subject: "[TEST] " + subject,
-		Text:    body,
-		HTML:    html,
-	}); err != nil {
+	msg.Subject = "[TEST] " + msg.Subject
+	if err := h.mailer.Send(r.Context(), msg); err != nil {
 		h.logger.ErrorContext(r.Context(), "test email: send", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "failed to send test email")
 		return

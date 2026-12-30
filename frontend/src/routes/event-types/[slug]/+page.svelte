@@ -348,6 +348,7 @@
 	let answersInHostEmail = $state(false);
 	let answersInCalendarEvent = $state(false);
 	let acceptance = $state(acceptanceForm());
+	let acceptanceReadingPhotos = $state(false);
 	let msg_confirmation = $state('');
 	let msg_cancellation = $state('');
 	let msg_reschedule = $state('');
@@ -430,7 +431,7 @@
 	}
 
 	async function saveET() {
-		if (!et || et.can_edit === false || etSaving) return;
+		if (!et || et.can_edit === false || etSaving || acceptanceReadingPhotos) return;
 		if (!Number.isSafeInteger(form.display_order)) { toast.error(tr('eventTypeEditor.validation.directoryOrder')); return; }
 		if (!form.name.trim()) { toast.error(tr('eventTypeEditor.validation.name')); return; }
 		if (form.duration_minutes < 5) { toast.error(tr('eventTypeEditor.validation.duration')); return; }
@@ -504,7 +505,7 @@
 				reminders,
 				answers_in_host_email: answersInHostEmail,
 				answers_in_calendar_event: answersInCalendarEvent,
-				...acceptancePatch(acceptance),
+				...acceptancePatch(acceptance, et),
 				// Not `|| null`: this form always saves the whole page state, so a blanked
 				// field must send '' to actually clear it. The API treats null as "leave
 				// unchanged" (for partial-PATCH callers), which would silently keep the old
@@ -1377,6 +1378,7 @@
 {#if activeTab === 'acceptance'}
 	<AcceptancePanel
 		bind:form={acceptance}
+		bind:readingPhotos={acceptanceReadingPhotos}
 		slug={slug ?? ''}
 		eventName={form.name}
 		inviteDelivery={form.invite_delivery}
@@ -1396,7 +1398,7 @@
 
 {#if activeTab === 'general' || activeTab === 'hosts' || activeTab === 'notifications' || activeTab === 'acceptance'}
 	<div class="sticky bottom-0 mt-4 flex justify-end border-t bg-background/90 py-3 backdrop-blur">
-		<Button onclick={saveET} disabled={etSaving}>
+		<Button onclick={saveET} disabled={etSaving || acceptanceReadingPhotos}>
 			{etSaving ? $t('eventTypeEditor.saveInProgress') : $t('eventTypeEditor.save')}
 		</Button>
 	</div>

@@ -61,9 +61,10 @@ func NewResend(apiKey, from, fromName string) *Resend {
 }
 
 type resendAttachment struct {
-	Filename string `json:"filename"`
-	Content  string `json:"content"`                // base64
-	Type     string `json:"content_type,omitempty"` // see the note in Send
+	Filename  string `json:"filename"`
+	Content   string `json:"content"`                // base64
+	Type      string `json:"content_type,omitempty"` // see the note in Send
+	ContentID string `json:"content_id,omitempty"`   // inline attachment reference in HTML
 }
 
 type resendPayload struct {
@@ -102,9 +103,10 @@ func (r *Resend) Send(ctx context.Context, msg Message) error {
 	// to carry the calendar part in the body rather than as an attachment.
 	for _, a := range msg.Attachments {
 		payload.Attachments = append(payload.Attachments, resendAttachment{
-			Filename: a.Filename,
-			Content:  base64.StdEncoding.EncodeToString(a.Content),
-			Type:     a.ContentType,
+			Filename:  a.Filename,
+			Content:   base64.StdEncoding.EncodeToString(a.Content),
+			Type:      a.ContentType,
+			ContentID: a.ContentID,
 		})
 	}
 

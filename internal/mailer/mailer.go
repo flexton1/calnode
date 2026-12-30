@@ -7,6 +7,7 @@ type Attachment struct {
 	Filename    string
 	ContentType string // full MIME type, e.g. `text/calendar; charset=utf-8; method=REQUEST`
 	Content     []byte
+	ContentID   string // optional inline attachment ID referenced as cid:<id> in HTML
 }
 
 // Message is an outbound email.

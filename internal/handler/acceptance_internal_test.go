@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -736,6 +737,66 @@ func TestAcceptance_testEmailPreviewsTheEventAndActions(t *testing.T) {
 	if strings.Contains(last.HTML, "href=") || strings.Contains(last.Text, "/manage/") {
 		t.Error("test email links to a real or nonexistent booking")
 	}
+}
+
+func TestAcceptance_richNotePersistsAndSendsInBothPaths(t *testing.T) {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+	const source = `<p><b>See you soon</b><img src="data:image/png;base64,` + png + `" alt="Office entrance" onload="discarded"></p>`
+	data, err := json.Marshal(map[string]string{"msg_acceptance_html": source, "subj_acceptance": "Please RSVP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newAcceptanceFixture(t, booking.InviteByCalendar, acceptanceOn)
+	f.patch(string(data), http.StatusOK)
+
+	get := f.do(t, f.h.GetEventType, http.MethodGet, "/v1/event-types/intro", "")
+	var saved eventTypeJSON
+	if err := json.Unmarshal(get.Body.Bytes(), &saved); err != nil || get.Code != http.StatusOK {
+		t.Fatalf("read event type: %d %v", get.Code, err)
+	}
+	const sanitized = `<p><b>See you soon</b><img src="data:image/png;base64,` + png + `" alt="Office entrance"></p>`
+	if saved.MsgAcceptanceHTML == nil || *saved.MsgAcceptanceHTML != sanitized {
+		t.Fatalf("rich note did not round-trip through settings: %s", get.Body.String())
+	}
+	list := f.do(t, f.h.ListEventTypes, http.MethodGet, "/v1/event-types", "")
+	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), png) {
+		t.Fatalf("event type list included the image data or failed: %d", list.Code)
+	}
+
+	preview := f.sendAcceptancePreview()
+	f.step()
+	nudge := f.wantBookerMail(1)[0]
+	for _, msg := range []mailer.Message{*preview, nudge} {
+		if len(msg.Attachments) != 1 {
+			t.Fatalf("%s has %d attachments, want 1", msg.Subject, len(msg.Attachments))
+		}
+		img := msg.Attachments[0]
+		if img.ContentID == "" || img.ContentType != "image/png" || base64.StdEncoding.EncodeToString(img.Content) != png {
+			t.Errorf("%s has the wrong inline image", msg.Subject)
+		}
+		if !strings.Contains(msg.Text, "See you soon\nOffice entrance") ||
+			!strings.Contains(msg.HTML, "<b>See you soon</b>") ||
+			!strings.Contains(msg.HTML, `src="cid:`+img.ContentID+`"`) {
+			t.Errorf("%s is missing formatting, the image, or the plain-text fallback", msg.Subject)
+		}
+	}
+	if nudge.Subject != "Please RSVP" || preview.Subject != "[TEST] Please RSVP" || !strings.Contains(nudge.HTML, "/manage/") {
+		t.Error("rich notes changed the subject or removed the real email's confirmation link")
+	}
+	updated := f.patch(`{"msg_acceptance":"Legacy API edit"}`, http.StatusOK)
+	if strings.Contains(updated, `"msg_acceptance_html"`) || !strings.Contains(f.sendAcceptancePreview().HTML, "Legacy API edit") {
+		t.Error("plain-only PATCH did not replace the rich note")
+	}
+	longNote := strings.Repeat("a", 2001)
+	longData, err := json.Marshal(map[string]string{"msg_acceptance": longNote, "msg_acceptance_html": "<p>" + longNote + "</p>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.patch(string(longData), http.StatusOK)
+	if msg := f.sendAcceptancePreview(); !strings.Contains(msg.HTML, longNote) || !strings.Contains(msg.Text, longNote) {
+		t.Error("preview did not include the full rich note")
+	}
+	f.patch(fmt.Sprintf(`{"msg_acceptance":%q}`, longNote), http.StatusBadRequest)
 }
 
 func TestAcceptance_testEmailFollowsInviteDelivery(t *testing.T) {

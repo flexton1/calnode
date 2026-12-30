@@ -483,12 +483,13 @@ func (h *Handler) sendAcceptanceNudge(ctx context.Context, b *booking.Booking, j
 	for _, host := range h.displayHostsForBooking(ctx, b.ID) {
 		d.AcceptanceHosts = append(d.AcceptanceHosts, host.emailHost(d.BaseURL))
 	}
-	var note, subject sql.NullString
+	var note, noteHTML, subject sql.NullString
 	if err := h.db.QueryRowContext(ctx,
-		`SELECT msg_acceptance, subj_acceptance FROM event_types WHERE id = ?`, b.EventTypeID).Scan(&note, &subject); err != nil {
+		`SELECT msg_acceptance, msg_acceptance_html, subj_acceptance FROM event_types WHERE id = ?`, b.EventTypeID).Scan(&note, &noteHTML, &subject); err != nil {
 		return fmt.Errorf("load message: %w", err)
 	}
 	d.CustomNote, d.SubjectOverride = note.String, subject.String
+	d.AcceptanceMessageHTML = noteHTML.String
 	tok, err := h.bookingSvc.IssueManageToken(ctx, b.ID)
 	if err != nil {
 		return err

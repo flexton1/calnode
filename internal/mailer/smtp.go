@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -329,67 +330,96 @@ func (s *SMTP) buildRaw(msg Message) ([]byte, error) {
 	fmt.Fprintf(&buf, "Subject: %s\r\n", subject)
 	fmt.Fprintf(&buf, "MIME-Version: 1.0\r\n")
 
-	hasHTML := msg.HTML != ""
-	hasAtt := len(msg.Attachments) > 0
-
 	// Simplest case: plain text, no attachments — a single text/plain message.
-	if !hasHTML && !hasAtt {
+	if msg.HTML == "" && len(msg.Attachments) == 0 {
 		buf.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
 		buf.WriteString(msg.Text)
 		return buf.Bytes(), nil
 	}
 
-	// writeBody emits the message body at the current MIME level: either a single
-	// text/plain part, or — when an HTML alternative exists — a multipart/alternative
-	// container holding the text fallback first and the HTML second (clients pick the
-	// richest they support, which is the last). Boundaries are random to avoid
-	// colliding with body content.
-	writeBody := func(b *bytes.Buffer) {
-		if !hasHTML {
-			b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-			b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-			b.WriteString(msg.Text)
-			return
+	var inline, attached []Attachment
+	for _, a := range msg.Attachments {
+		if msg.HTML != "" && a.ContentID != "" {
+			if strings.ContainsAny(a.ContentID, "\r\n<> \t") {
+				return nil, errors.New("smtp: invalid inline attachment content ID")
+			}
+			inline = append(inline, a)
+		} else {
+			attached = append(attached, a)
 		}
-		alt := "alt-" + uid.New()
-		fmt.Fprintf(b, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", alt)
-		fmt.Fprintf(b, "--%s\r\n", alt)
-		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-		b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-		b.WriteString(msg.Text)
-		b.WriteString("\r\n")
-		fmt.Fprintf(b, "--%s\r\n", alt)
-		b.WriteString("Content-Type: text/html; charset=utf-8\r\n")
-		b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-		b.WriteString(msg.HTML)
-		b.WriteString("\r\n")
-		fmt.Fprintf(b, "--%s--\r\n", alt)
 	}
 
-	// No attachments: the body is the whole message.
-	if !hasAtt {
-		writeBody(&buf)
+	if len(attached) == 0 {
+		writeMIMEBody(&buf, msg, inline)
 		return buf.Bytes(), nil
 	}
 
-	// multipart/mixed: the body part (text or multipart/alternative) followed by
-	// each attachment.
+	// Ordinary attachments are siblings of the whole message body.
 	mixed := "mixed-" + uid.New()
 	fmt.Fprintf(&buf, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", mixed)
 	fmt.Fprintf(&buf, "--%s\r\n", mixed)
-	writeBody(&buf)
+	writeMIMEBody(&buf, msg, inline)
 	buf.WriteString("\r\n")
-	for _, a := range msg.Attachments {
+	for _, a := range attached {
 		fmt.Fprintf(&buf, "--%s\r\n", mixed)
-		fmt.Fprintf(&buf, "Content-Type: %s\r\n", a.ContentType)
-		buf.WriteString("Content-Transfer-Encoding: base64\r\n")
-		fmt.Fprintf(&buf, "Content-Disposition: attachment; filename=%q\r\n", a.Filename)
-		buf.WriteString("\r\n")
-		buf.WriteString(base64Wrap(a.Content))
-		buf.WriteString("\r\n")
+		writeMIMEAttachment(&buf, a, false)
 	}
 	fmt.Fprintf(&buf, "--%s--\r\n", mixed)
 	return buf.Bytes(), nil
+}
+
+func writeMIMEBody(buf *bytes.Buffer, msg Message, inline []Attachment) {
+	if msg.HTML == "" {
+		writeMIMEText(buf, "text/plain", msg.Text)
+		return
+	}
+
+	// Clients select the richest supported alternative. Inline images are siblings
+	// of the HTML inside the richer alternative, with the HTML as its root part.
+	alt := "alt-" + uid.New()
+	fmt.Fprintf(buf, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", alt)
+	fmt.Fprintf(buf, "--%s\r\n", alt)
+	writeMIMEText(buf, "text/plain", msg.Text)
+	fmt.Fprintf(buf, "\r\n--%s\r\n", alt)
+	if len(inline) == 0 {
+		writeMIMEText(buf, "text/html", msg.HTML)
+		buf.WriteString("\r\n")
+	} else {
+		related := "related-" + uid.New()
+		fmt.Fprintf(buf, "Content-Type: multipart/related; type=\"text/html\"; boundary=%q\r\n\r\n", related)
+		fmt.Fprintf(buf, "--%s\r\n", related)
+		writeMIMEText(buf, "text/html", msg.HTML)
+		buf.WriteString("\r\n")
+		for _, a := range inline {
+			fmt.Fprintf(buf, "--%s\r\n", related)
+			writeMIMEAttachment(buf, a, true)
+		}
+		fmt.Fprintf(buf, "--%s--\r\n\r\n", related)
+	}
+	fmt.Fprintf(buf, "--%s--\r\n", alt)
+}
+
+func writeMIMEText(buf *bytes.Buffer, contentType, body string) {
+	fmt.Fprintf(buf, "Content-Type: %s; charset=utf-8\r\n", contentType)
+	// An editor can produce long lines and UTF-8 even if a relay lacks 8BITMIME.
+	buf.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+	w := quotedprintable.NewWriter(buf)
+	_, _ = w.Write([]byte(body)) // bytes.Buffer writes cannot return an error
+	_ = w.Close()
+}
+
+func writeMIMEAttachment(buf *bytes.Buffer, a Attachment, inline bool) {
+	fmt.Fprintf(buf, "Content-Type: %s\r\n", a.ContentType)
+	buf.WriteString("Content-Transfer-Encoding: base64\r\n")
+	if inline {
+		fmt.Fprintf(buf, "Content-ID: <%s>\r\n", a.ContentID)
+		fmt.Fprintf(buf, "Content-Disposition: inline; filename=%q\r\n", a.Filename)
+	} else {
+		fmt.Fprintf(buf, "Content-Disposition: attachment; filename=%q\r\n", a.Filename)
+	}
+	buf.WriteString("\r\n")
+	buf.WriteString(base64Wrap(a.Content))
+	buf.WriteString("\r\n")
 }
 
 // base64Wrap base64-encodes b and wraps it at 76 characters per line (RFC 2045).

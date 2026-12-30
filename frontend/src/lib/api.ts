@@ -98,6 +98,7 @@ export type EventType = {
 	/** Hold nudges and cancellations to 08:00-21:00 in the guest's timezone. */
 	acceptance_daytime_only: boolean;
 	msg_acceptance?: string;
+	msg_acceptance_html?: string;
 	subj_acceptance?: string;
 	/** Single event type GET only: whether email works at all, and whether answers to
 	 *  Calnode-sent invites can be read. */

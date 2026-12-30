@@ -1,14 +1,149 @@
 package mailer
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net"
+	"net/mail"
 	"net/smtp"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestBuildRaw_inlinePhotos(t *testing.T) {
+	const cid = "photo@calnode"
+	photo := []byte{0x89, 'P', 'N', 'G', '\r', '\n'}
+	text := strings.Repeat("Please confirm your café booking. ", 80)
+	html := `<p>` + text + `</p><img src="cid:` + cid + `" alt="Group photo">`
+	for _, tc := range []struct {
+		name    string
+		withICS bool
+	}{
+		{name: "photo only"},
+		{name: "photo and ordinary attachment", withICS: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attachments := []Attachment{{
+				Filename: "photo.png", ContentType: "image/png", Content: photo, ContentID: cid,
+			}}
+			if tc.withICS {
+				attachments = append(attachments, icsAttachment(testBookingData(), "REQUEST"))
+			}
+			raw := mustBuildRaw(t, smtpForTest(), Message{
+				To: []string{"guest@example.com"}, Subject: "Please confirm",
+				Text: text, HTML: html, Attachments: attachments,
+			})
+			for _, line := range bytes.Split(raw, []byte("\r\n")) {
+				if len(line) > 998 {
+					t.Fatalf("SMTP line is %d bytes; want no more than 998", len(line))
+				}
+			}
+			msg, err := mail.ReadMessage(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			bodyType, body := msg.Header.Get("Content-Type"), msg.Body
+			var mixed *multipart.Reader
+			if tc.withICS {
+				mixed = readMultipart(t, body, bodyType, "multipart/mixed")
+				part := nextMIMEPart(t, mixed)
+				bodyType, body = part.Header.Get("Content-Type"), part
+			}
+
+			alternative := readMultipart(t, body, bodyType, "multipart/alternative")
+			plain := nextMIMEPart(t, alternative)
+			if got := plain.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/plain") {
+				t.Errorf("first alternative content type = %q, want text/plain", got)
+			}
+			if got := readMIMEPart(t, plain); got != text {
+				t.Error("plain-text alternative did not round-trip")
+			}
+
+			rich := nextMIMEPart(t, alternative)
+			related := readMultipart(t, rich, rich.Header.Get("Content-Type"), "multipart/related")
+			htmlPart := nextMIMEPart(t, related)
+			if got := htmlPart.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
+				t.Errorf("related root content type = %q, want text/html", got)
+			}
+			if got := readMIMEPart(t, htmlPart); got != html {
+				t.Error("HTML alternative did not round-trip")
+			}
+			img := nextMIMEPart(t, related)
+			if got := img.Header.Get("Content-ID"); got != "<"+cid+">" {
+				t.Errorf("image Content-ID = %q, want <%s>", got, cid)
+			}
+			if got := img.Header.Get("Content-Disposition"); got != `inline; filename="photo.png"` {
+				t.Errorf("image disposition = %q", got)
+			}
+			if img.Header.Get("Content-Type") != "image/png" || img.Header.Get("Content-Transfer-Encoding") != "base64" {
+				t.Errorf("image headers = %v", img.Header)
+			}
+			decoded, err := base64.StdEncoding.DecodeString(readMIMEPart(t, img))
+			if err != nil || !bytes.Equal(decoded, photo) {
+				t.Errorf("image part did not round-trip: %v", err)
+			}
+			if _, err := related.NextPart(); err != io.EOF {
+				t.Errorf("after the inline image got %v, want end of related parts", err)
+			}
+			if _, err := alternative.NextPart(); err != io.EOF {
+				t.Errorf("after the related part got %v, want end of alternatives", err)
+			}
+			if mixed != nil {
+				calendar := nextMIMEPart(t, mixed)
+				if got := calendar.Header.Get("Content-Type"); got != "text/calendar; charset=utf-8; method=REQUEST" {
+					t.Errorf("calendar content type = %q", got)
+				}
+				if got := calendar.Header.Get("Content-Disposition"); got != `attachment; filename="invite.ics"` {
+					t.Errorf("calendar disposition = %q", got)
+				}
+			}
+		})
+	}
+}
+
+func readMultipart(t *testing.T, body io.Reader, contentType, wantType string) *multipart.Reader {
+	t.Helper()
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != wantType || params["boundary"] == "" {
+		t.Fatalf("content type = %q, want %s with a boundary", contentType, wantType)
+	}
+	return multipart.NewReader(body, params["boundary"])
+}
+
+func nextMIMEPart(t *testing.T, reader *multipart.Reader) *multipart.Part {
+	t.Helper()
+	part, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return part
+}
+
+func readMIMEPart(t *testing.T, part *multipart.Part) string {
+	t.Helper()
+	data, err := io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestBuildRaw_rejectsInlineContentIDHeaderInjection(t *testing.T) {
+	raw, err := smtpForTest().buildRaw(Message{
+		To: []string{"guest@example.com"}, Subject: "Please confirm", Text: "fallback", HTML: "<img>",
+		Attachments: []Attachment{{Filename: "photo.png", ContentType: "image/png", ContentID: "photo@calnode>\r\nBcc: unwanted@example.com"}},
+	})
+	if err == nil || raw != nil {
+		t.Fatal("SMTP builder accepted an inline content ID containing a header delimiter")
+	}
+}
 
 func TestSMTPAuthForMethods(t *testing.T) {
 	s := &SMTP{host: "smtp.office365.com", username: "user@example.com", password: "secret"}

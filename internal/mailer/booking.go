@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	htmltemplate "html/template"
 	"net/url"
 	"strconv"
 	"strings"
@@ -63,6 +64,8 @@ type BookingData struct {
 	AcceptanceHosts       []BookingHost
 	AcceptancePreview     bool // shows sample actions without a real booking or calendar link
 	PreviewCalendarLink   bool
+	AcceptanceMessageHTML string // optional rich acceptance note as edited in settings
+	acceptanceNoteHTML    htmltemplate.HTML
 	// Branding — instance-wide, threaded in by the handler. BrandName is the
 	// wordmark/footer name (falls back to "Calnode" when empty); LogoURL is an
 	// optional absolute https image shown in the HTML email header.
@@ -462,8 +465,8 @@ func SendReminder(ctx context.Context, m Mailer, d BookingData) error {
 
 // SendAcceptanceNudge asks the attendee to accept an invite they have not answered.
 func SendAcceptanceNudge(ctx context.Context, m Mailer, d BookingData) error {
-	subject, text, html, _ := RenderBody("acceptance", d)
-	if err := m.Send(ctx, Message{To: []string{d.OrganizerEmail}, Subject: subject, Text: text, HTML: html}); err != nil {
+	msg, _ := RenderBookingMessage("acceptance", d)
+	if err := m.Send(ctx, msg); err != nil {
 		return fmt.Errorf("mailer: acceptance nudge: %w", err)
 	}
 	return nil
@@ -472,10 +475,20 @@ func SendAcceptanceNudge(ctx context.Context, m Mailer, d BookingData) error {
 // RenderBody renders the attendee-facing email for emailType and returns the
 // subject, plain-text body, and HTML body. Returns ok=false for unrecognised
 // emailType values. Valid types: "confirmation", "cancellation", "reschedule",
-// "reminder", "acceptance".
+// "reminder", "acceptance". Use RenderBookingMessage to send inline images.
 func RenderBody(emailType string, d BookingData) (subject, body, html string, ok bool) {
+	msg, ok := RenderBookingMessage(emailType, d)
+	return msg.Subject, msg.Text, msg.HTML, ok
+}
+
+// AcceptanceNoteHTML supplies the sanitized note to the acceptance template.
+func (d BookingData) AcceptanceNoteHTML() htmltemplate.HTML { return d.acceptanceNoteHTML }
+
+// RenderBookingMessage renders the attendee-facing email, including any inline images.
+func RenderBookingMessage(emailType string, d BookingData) (Message, bool) {
 	var def string
 	var textTmpl *template.Template
+	var attachments []Attachment
 	switch emailType {
 	case "confirmation":
 		def, textTmpl = d.Tf("email_subject_confirmed", d.EventTypeName), confirmOrgTmpl
@@ -487,10 +500,23 @@ func RenderBody(emailType string, d BookingData) (subject, body, html string, ok
 		def, textTmpl = d.Tf("email_subject_reminder", d.EventTypeName), reminderOrgTmpl
 	case "acceptance":
 		def, textTmpl = d.Tf("email_subject_acceptance", d.EventTypeName), acceptanceOrgTmpl
+		if d.AcceptanceMessageHTML != "" {
+			if note, err := parseAcceptanceNote(d.AcceptanceMessageHTML, true); err == nil && note.markup.Len() != 0 {
+				d.acceptanceNoteHTML = htmltemplate.HTML(note.markup.String()) // #nosec G203 -- parseAcceptanceNote allowlists markup and escapes all attributes and text
+				d.CustomNote = strings.TrimSpace(note.text.String())
+				attachments = note.attachments
+			}
+		}
 	default:
-		return "", "", "", false
+		return Message{}, false
 	}
-	return d.subjectOr(def), render(textTmpl, d), renderHTML(htmlByType(emailType), d), true
+	return Message{
+		To:          []string{d.OrganizerEmail},
+		Subject:     d.subjectOr(def),
+		Text:        render(textTmpl, d),
+		HTML:        renderHTML(htmlByType(emailType), d),
+		Attachments: attachments,
+	}, true
 }
 
 func render(t *template.Template, d BookingData) string {

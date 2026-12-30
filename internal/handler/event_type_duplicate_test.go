@@ -491,12 +491,13 @@ func TestDuplicateEventType_rollsBackWhenAChildCopyFails(t *testing.T) {
 
 // TestDuplicateEventType_copiesEveryEmailTemplateColumn covers the child dataset the issue
 // names as "email/reminder templates". They are columns on event_types rather than a table
-// of their own, so this checks all nine on the copied row rather than sampling the ones
+// of their own, so this checks each column on the copied row rather than sampling the ones
 // that happen to be in the API shape.
 func TestDuplicateEventType_copiesEveryEmailTemplateColumn(t *testing.T) {
 	h, database, ownerKey, ownerID := setupWorkspaceWithDB(t)
 	memberID := seedMember(t, database, "u2", "member@example.com")
 	seedRichEventType(t, database, ownerID, memberID)
+	mustExec(t, database, `UPDATE event_types SET msg_acceptance_html = '<p>Rich <b>note</b></p>' WHERE id = 'src'`)
 
 	rec := duplicate(t, h, ownerKey, "intro-call")
 	if rec.Code != http.StatusCreated {
@@ -508,6 +509,7 @@ func TestDuplicateEventType_copiesEveryEmailTemplateColumn(t *testing.T) {
 	columns := []string{
 		"msg_confirmation", "msg_cancellation", "msg_reschedule", "msg_reminder", "msg_greeting",
 		"subj_confirmation", "subj_cancellation", "subj_reschedule", "subj_reminder",
+		"msg_acceptance_html",
 	}
 	for _, col := range columns {
 		var src, copied sql.NullString
@@ -623,7 +625,7 @@ func TestDuplicateEventType_handlesEveryEventTypeColumn(t *testing.T) {
 		"answers_in_calendar_event": true,
 		"acceptance_enabled":        true, "acceptance_nudge_minutes": true,
 		"acceptance_cancel_after_minutes": true, "acceptance_daytime_only": true,
-		"msg_acceptance": true, "subj_acceptance": true,
+		"msg_acceptance": true, "msg_acceptance_html": true, "subj_acceptance": true,
 		"redirect_url": true, "redirect_with_booking_id": true,
 	}
 	// Deliberately not inherited, with the reason.

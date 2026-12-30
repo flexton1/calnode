@@ -2,6 +2,7 @@ import { api, type EventType, type EventTypeHost } from '$lib/api';
 import { setLocale } from '$lib/i18n';
 import { toast } from 'svelte-sonner';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { page as browser, userEvent } from 'vitest/browser';
 import { cleanup, render } from 'vitest-browser-svelte';
 import { goto, page } from '../../../test-sveltekit';
 import EventTypeEditor from './+page.svelte';
@@ -12,13 +13,19 @@ vi.mock('svelte-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } })
 const eventPath = '/v1/event-types/intro';
 const host: EventTypeHost = { user_id: 'host', name: 'Casey Host', email: 'casey@example.com', role: 'rotation', priority: 0, archived: false };
 const note = 'Please confirm your upcoming call.';
+const uploadedPhoto = 'iVBORw0KGgoAAAANSUhEUgAAABIAAAAOCAQAAACI04Q8AAAAEklEQVR4nGNw+08YMowqGt6KAGWpP/yPhQdNAAAAAElFTkSuQmCC';
+const pastedPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMw+g8AAWYBMgcObPsAAAAASUVORK5CYII=';
 
-function mockEditor(mode: EventType['routing_mode'], hostItems: EventTypeHost[] | Promise<{ items: EventTypeHost[] }>) {
+function mockEditor(
+	mode: EventType['routing_mode'],
+	hostItems: EventTypeHost[] | Promise<{ items: EventTypeHost[] }>,
+	settings: Partial<EventType> = {}
+) {
 	let eventType = {
 		slug: 'intro', name: 'Intro call', display_order: 0, duration_minutes: 30, slot_interval_minutes: 30,
 		is_active: true, visibility: 'public', location_type: 'link', location_value: 'https://example.com/meet',
 		buffer_before_minutes: 0, buffer_after_minutes: 0, min_notice_minutes: 0, max_future_days: 60,
-		max_active_bookings: 1, acceptance_enabled: true, routing_mode: mode, rr_strategy: 'even', owner_id: 'host'
+		max_active_bookings: 1, acceptance_enabled: true, routing_mode: mode, rr_strategy: 'even', owner_id: 'host', ...settings
 	};
 	vi.mocked(api.get).mockImplementation(async <T>(path: string): Promise<T> => {
 		const currentPath = `/v1/event-types/${eventType.slug}`;
@@ -56,11 +63,30 @@ beforeEach(async () => {
 
 afterEach(cleanup);
 
-async function saveAcceptanceNote() {
+async function openAcceptanceEditor() {
 	const view = await render(EventTypeEditor);
 	await view.getByRole('button', { name: 'Acceptance', exact: true }).click();
-	await view.getByRole('textbox', { name: /Add a custom note for attendees/ }).fill(note);
-	await view.getByRole('button', { name: 'Save changes', exact: true }).click();
+	return {
+		view,
+		editor: view.getByRole('textbox', { name: /Add a custom note for attendees/ }),
+		save: view.getByRole('button', { name: 'Save changes', exact: true })
+	};
+}
+
+function photoFile(name: string, base64: string) {
+	const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+	return new File([bytes], name, { type: 'image/png' });
+}
+
+function savedAcceptanceHTML() {
+	const patch = vi.mocked(api.patch).mock.calls[0][1] as Partial<EventType>;
+	return new DOMParser().parseFromString(patch.msg_acceptance_html ?? '', 'text/html');
+}
+
+async function saveAcceptanceNote() {
+	const { view, editor, save } = await openAcceptanceEditor();
+	await editor.fill(note);
+	await save.click();
 	await expect.poll(() => toast.success).toHaveBeenCalledWith('Changes saved');
 	expect(api.patch).toHaveBeenCalledTimes(1);
 	expect(api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({ msg_acceptance: note }));
@@ -86,6 +112,117 @@ test('saves acceptance settings while the assigned hosts are still loading', asy
 	response.resolve({ items: [host] });
 	await view.getByRole('button', { name: 'Hosts', exact: true }).click();
 	await expect.element(view.getByText(host.name, { exact: true })).toBeVisible();
+});
+
+test('saves formatting in the acceptance note alongside a plain-text fallback', async () => {
+	mockEditor('fixed', []);
+	const { view, editor, save } = await openAcceptanceEditor();
+	await editor.fill(note);
+	await userEvent.keyboard('{Home}{Shift>}{End}{/Shift}');
+	await view.getByRole('button', { name: 'Bold', exact: true }).click();
+	await save.click();
+
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({
+		msg_acceptance: note,
+		msg_acceptance_html: expect.stringMatching(/<(?:b|strong)>Please confirm your upcoming call\.<\/(?:b|strong)>/)
+	}));
+	await view.getByRole('button', { name: 'General', exact: true }).click();
+	await view.getByRole('button', { name: 'Acceptance', exact: true }).click();
+	expect(editor.element().querySelector('b, strong')?.textContent).toBe(note);
+});
+
+test('saves both uploaded and pasted photos inline in the acceptance note', async () => {
+	mockEditor('fixed', []);
+	const { view, editor, save } = await openAcceptanceEditor();
+	await editor.fill(note);
+	await expect.element(view.getByRole('button', { name: 'Add photos', exact: true })).toBeEnabled();
+	const picker = view.container.querySelector<HTMLInputElement>('input[type="file"]');
+	if (!picker) throw new Error('Acceptance photo picker is missing');
+	await browser.elementLocator(picker).upload(photoFile('uploaded.png', uploadedPhoto));
+	await expect.poll(() => editor.element().querySelectorAll('img').length).toBe(1);
+
+	await editor.click();
+	await userEvent.keyboard('{Control>}{End}{/Control}');
+	const clipboard = new DataTransfer();
+	clipboard.items.add(photoFile('pasted.png', pastedPhoto));
+	editor.element().dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clipboard }));
+	await expect.poll(() => editor.element().querySelectorAll('img').length).toBe(2);
+	await save.click();
+
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({
+		msg_acceptance: expect.stringContaining(note),
+		msg_acceptance_html: expect.stringContaining(uploadedPhoto)
+	}));
+	expect(Array.from(savedAcceptanceHTML().images, (image) => image.getAttribute('src'))).toEqual([
+		`data:image/png;base64,${uploadedPhoto}`,
+		`data:image/png;base64,${pastedPhoto}`
+	]);
+});
+
+test('updates the description of a saved photo and clears its HTML when removed', async () => {
+	mockEditor('fixed', [], { msg_acceptance_html: `<img src="data:image/png;base64,${uploadedPhoto}" alt="Original">` });
+	const { view, editor, save } = await openAcceptanceEditor();
+	await editor.getByRole('img', { name: 'Original', exact: true }).click();
+	await view.getByRole('textbox', { name: 'Photo description', exact: true }).fill('Calendar response example');
+	await save.click();
+	await expect.poll(() => api.patch).toHaveBeenNthCalledWith(1, eventPath, expect.objectContaining({
+		msg_acceptance_html: expect.stringContaining('alt="Calendar response example"')
+	}));
+
+	await editor.getByRole('img', { name: 'Calendar response example', exact: true }).click();
+	await view.getByRole('button', { name: 'Remove photo', exact: true }).click();
+	await save.click();
+	await expect.poll(() => api.patch).toHaveBeenNthCalledWith(2, eventPath, expect.objectContaining({
+		msg_acceptance: '',
+		msg_acceptance_html: ''
+	}));
+});
+
+test('preserves safe formatting and links when pasting rich text into the acceptance note', async () => {
+	mockEditor('fixed', []);
+	const { editor, save } = await openAcceptanceEditor();
+	await editor.click();
+	const clipboard = new DataTransfer();
+	clipboard.setData('text/html', '<p><strong>RSVP</strong> via <a href="https://example.com/invite">the invite</a> or <a href="javascript:void(0)">reply</a>.</p>');
+	clipboard.setData('text/plain', 'RSVP via the invite or reply.');
+	editor.element().dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clipboard }));
+	await expect.element(editor).toHaveTextContent('RSVP via the invite or reply.');
+	await save.click();
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({
+		msg_acceptance: 'RSVP via the invite or reply.',
+		msg_acceptance_html: expect.stringContaining('<strong>RSVP</strong>')
+	}));
+	expect(Array.from(savedAcceptanceHTML().links, (link) => link.getAttribute('href'))).toEqual(['https://example.com/invite']);
+});
+
+test('preserves a saved plain-text note with line breaks and literal markup', async () => {
+	const legacy = 'Please accept the <invite>.\nUse your calendar to reply.';
+	mockEditor('fixed', [], { msg_acceptance: legacy });
+	const { editor, save } = await openAcceptanceEditor();
+	await expect.element(editor).toHaveTextContent('Please accept the <invite>.');
+	await expect.element(editor).toHaveTextContent('Use your calendar to reply.');
+	expect(editor.element().querySelector('invite')).toBeNull();
+	const updated = `${legacy}\nThank you.`;
+	await editor.fill(updated);
+	await save.click();
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({
+		msg_acceptance: updated,
+		msg_acceptance_html: ''
+	}));
+});
+
+test('omits an unchanged acceptance note and its photo when saving other settings', async () => {
+	mockEditor('fixed', [], {
+		msg_acceptance: note,
+		msg_acceptance_html: `<strong>${note}</strong><img src="data:image/png;base64,${uploadedPhoto}" alt="Example">`
+	});
+	const view = await render(EventTypeEditor);
+	await view.getByRole('combobox', { name: 'Category', exact: true }).selectOptions('csm');
+	await view.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({ category_id: 'csm' }));
+	const patch = vi.mocked(api.patch).mock.calls[0][1];
+	expect(patch).not.toHaveProperty('msg_acceptance');
+	expect(patch).not.toHaveProperty('msg_acceptance_html');
 });
 
 test('assigns and clears an event type category in the general settings', async () => {

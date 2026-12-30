@@ -186,7 +186,7 @@ var htmlAcceptanceOrg = content(`{{define "content"}}
 {{if or .ManageURL .AcceptancePreview}}<a{{if .ManageURL}} href="{{.ManageURL}}"{{end}} style="display:block;text-align:center;text-decoration:none;background:#18181b;color:#ffffff;font-size:14px;font-weight:500;padding:11px 16px;border-radius:8px;margin-bottom:10px;">{{.T "accept_booking"}}</a>{{end}}
 {{if or .CalendarEventURL .PreviewCalendarLink}}<a{{if .CalendarEventURL}} href="{{.CalendarEventURL}}"{{end}} style="display:block;text-align:center;text-decoration:none;border:1px solid #d4d4d8;color:#18181b;font-size:14px;font-weight:500;padding:10px 16px;border-radius:8px;">{{.T "email_open_calendar_event"}}</a>{{end}}
 {{template "ref" .}}
-{{template "note" .}}
+{{if .AcceptanceNoteHTML}}<div style="margin:16px 0 0;padding-top:16px;border-top:1px solid #e4e4e7;color:#52525b;font-size:13px;">{{.AcceptanceNoteHTML}}</div>{{else}}{{template "note" .}}{{end}}
 {{end}}`)
 
 // htmlByType maps RenderBody email types to their HTML template (attendee-facing).

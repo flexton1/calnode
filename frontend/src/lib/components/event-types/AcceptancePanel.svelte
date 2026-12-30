@@ -9,6 +9,7 @@
 		daytimeOnly: boolean;
 		subject: string;
 		message: string;
+		messageHTML: string;
 	};
 
 	const DEFAULT_CANCEL_AFTER = 180;
@@ -22,11 +23,14 @@
 			cancelAfter: cancelAfter || DEFAULT_CANCEL_AFTER,
 			daytimeOnly: et?.acceptance_daytime_only ?? true,
 			subject: et?.subj_acceptance ?? '',
-			message: et?.msg_acceptance ?? ''
+			message: et?.msg_acceptance ?? '',
+			messageHTML: et?.msg_acceptance_html ?? ''
 		};
 	}
 
-	export function acceptancePatch(f: AcceptanceForm) {
+	export function acceptancePatch(f: AcceptanceForm, saved: EventType) {
+		const message = f.message.trim();
+		const noteChanged = message !== (saved.msg_acceptance ?? '') || f.messageHTML !== (saved.msg_acceptance_html ?? '');
 		return {
 			acceptance_enabled: f.enabled,
 			acceptance_nudge_minutes: f.nudges,
@@ -34,7 +38,7 @@
 			acceptance_daytime_only: f.daytimeOnly,
 			// '' clears it server-side (null would mean "leave unchanged").
 			subj_acceptance: f.subject.trim(),
-			msg_acceptance: f.message.trim()
+			...(noteChanged ? { msg_acceptance: message, msg_acceptance_html: f.messageHTML } : {})
 		};
 	}
 </script>
@@ -49,13 +53,14 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { Switch } from '$lib/components/ui/switch';
-	import { Textarea } from '$lib/components/ui/textarea';
 	import * as Select from '$lib/components/ui/select';
 	import { t, tr } from '$lib/i18n';
 	import LinkedText from '$lib/i18n/linked-text.svelte';
+	import AcceptanceEmailEditor from './AcceptanceEmailEditor.svelte';
 
 	let {
 		form = $bindable(),
+		readingPhotos = $bindable(false),
 		slug,
 		eventName,
 		inviteDelivery,
@@ -64,6 +69,7 @@
 		rsvpTrackingReady
 	}: {
 		form: AcceptanceForm;
+		readingPhotos?: boolean;
 		slug: string;
 		eventName: string;
 		inviteDelivery: EventType['invite_delivery'];
@@ -210,11 +216,11 @@
 					<Input id="acceptance-subject" bind:value={form.subject} placeholder={$t('eventTypeEditor.acceptance.subjectPlaceholder', { name: eventName })} />
 				</div>
 				<div class="space-y-1.5">
-					<Textarea bind:value={form.message} rows={3} aria-label={$t('eventTypeEditor.notifications.notePlaceholder')} placeholder={$t('eventTypeEditor.notifications.notePlaceholder')} />
-					<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.acceptance.messageHint')}</p>
+					<AcceptanceEmailEditor bind:html={form.messageHTML} bind:text={form.message} bind:readingPhotos />
+					<p id="acceptance-note-hint" class="text-xs text-muted-foreground">{$t('eventTypeEditor.acceptance.messageHint')}</p>
 				</div>
 				<div class="flex items-center gap-3">
-					<Button type="button" variant="outline" size="sm" disabled={sending || !emailReady} onclick={sendTest}>
+				<Button type="button" variant="outline" size="sm" disabled={sending || readingPhotos || !emailReady} onclick={sendTest}>
 						{sending ? $t('eventTypeEditor.notifications.sendingTest') : $t('eventTypeEditor.notifications.sendTest')}
 					</Button>
 					<span class="text-xs text-muted-foreground">{$t('eventTypeEditor.acceptance.testHint')}</span>

@@ -62,6 +62,33 @@ func TestResend_sendsExpectedPayload(t *testing.T) {
 	}
 }
 
+func TestResend_sendsInlinePhotoWithContentID(t *testing.T) {
+	m, got, _ := stubResend(t, 200, `{"id":"abc-123"}`)
+	const cid = "photo@calnode"
+	const html = `<p>Please confirm.</p><img src="cid:` + cid + `" alt="Group photo">`
+	photo := []byte{0x89, 'P', 'N', 'G', '\r', '\n'}
+	err := m.Send(t.Context(), Message{
+		To:          []string{"guest@example.com"},
+		Subject:     "Please confirm",
+		Text:        "Please confirm. [Group photo]",
+		HTML:        html,
+		Attachments: []Attachment{{Filename: "photo.png", ContentType: "image/png", Content: photo, ContentID: cid}},
+	})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got.HTML != html || got.Text != "Please confirm. [Group photo]" {
+		t.Errorf("both alternatives must be sent; got text=%q html=%q", got.Text, got.HTML)
+	}
+	if len(got.Attachments) != 1 {
+		t.Fatalf("expected one attachment, got %d", len(got.Attachments))
+	}
+	a := got.Attachments[0]
+	if a.Filename != "photo.png" || a.Type != "image/png" || a.ContentID != cid || a.Content != base64.StdEncoding.EncodeToString(photo) {
+		t.Errorf("inline attachment = %+v", a)
+	}
+}
+
 // TestICSAttachmentKeepsItsMethodParameter is the important one. The `method=REQUEST`
 // parameter on the calendar attachment is what makes Gmail and Outlook render an
 // RSVP-able event rather than a downloadable file, so it must survive the trip through
@@ -92,6 +119,9 @@ func TestICSAttachmentKeepsItsMethodParameter(t *testing.T) {
 		t.Fatalf("expected 1 attachment, got %d", len(got.Attachments))
 	}
 	a := got.Attachments[0]
+	if a.ContentID != "" {
+		t.Errorf("ordinary attachment has content_id %q", a.ContentID)
+	}
 	if a.Type != "text/calendar; charset=utf-8; method=REQUEST" {
 		t.Errorf("content_type = %q; the method parameter must survive verbatim, or the "+
 			"invite degrades to a plain file attachment with no RSVP", a.Type)
