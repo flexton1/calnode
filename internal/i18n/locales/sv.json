@@ -149,6 +149,8 @@
   "email_acceptance_lead": "Bara ett kort meddelande: du har inte bekräftat din bokning än.",
   "email_acceptance_ask_invite": "Kan du acceptera kalenderinbjudan eller bekräfta nedan?",
   "email_acceptance_ask_button": "Kan du bekräfta nedan?",
+  "email_open_calendar_event": "Öppna kalenderhändelsen",
+  "email_acceptance_preview": "Det här är en förhandsvisning. Knapparna är inaktiva.",
   "email_acceptance_cancel_notice": "Om vi inte hör av dig avbokas bokningen automatiskt.",
   "acceptance_cancel_reason": "Inbjudan accepterades inte i tid.",
   "accept_booking": "Ja, jag kommer",

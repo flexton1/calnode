@@ -149,6 +149,8 @@
   "email_acceptance_lead": "Even een kort berichtje: je hebt je boeking nog niet bevestigd.",
   "email_acceptance_ask_invite": "Kun je de agenda-uitnodiging accepteren, of hieronder bevestigen?",
   "email_acceptance_ask_button": "Kun je hieronder bevestigen?",
+  "email_open_calendar_event": "Agenda-afspraak openen",
+  "email_acceptance_preview": "Dit is een voorbeeld. De knoppen zijn inactief.",
   "email_acceptance_cancel_notice": "Als we niets van je horen, wordt de boeking automatisch geannuleerd.",
   "acceptance_cancel_reason": "De uitnodiging is niet op tijd geaccepteerd.",
   "accept_booking": "Ja, ik ben erbij",

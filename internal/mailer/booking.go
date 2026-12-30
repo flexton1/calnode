@@ -58,6 +58,11 @@ type BookingData struct {
 	// offered), and whether the booking is cancelled if the attendee does nothing.
 	AcceptInInvite        bool
 	CancelsUnlessAccepted bool
+	CalendarEventTitle    string
+	CalendarEventURL      string // guest-accessible link to the existing invite
+	AcceptanceHosts       []BookingHost
+	AcceptancePreview     bool // shows sample actions without a real booking or calendar link
+	PreviewCalendarLink   bool
 	// Branding — instance-wide, threaded in by the handler. BrandName is the
 	// wordmark/footer name (falls back to "Calnode" when empty); LogoURL is an
 	// optional absolute https image shown in the HTML email header.
@@ -88,6 +93,32 @@ type BookingData struct {
 	// language (server_settings.fallback_locale), set by the caller. nil keeps host emails in
 	// English, the previous behaviour.
 	HostLocale *i18n.Locale
+}
+
+// BookingHost is a host's public display name and optional profile image.
+type BookingHost struct {
+	Name      string
+	AvatarURL string
+}
+
+// AcceptanceEventName uses the title the recipient will see in their calendar.
+func (d BookingData) AcceptanceEventName() string {
+	if d.CalendarEventTitle != "" {
+		return d.CalendarEventTitle
+	}
+	return d.EventTypeName
+}
+
+// AcceptanceHostNames lists the hosts in the same order as their photos.
+func (d BookingData) AcceptanceHostNames() string {
+	if len(d.AcceptanceHosts) == 0 {
+		return d.HostName
+	}
+	names := make([]string, 0, len(d.AcceptanceHosts))
+	for _, host := range d.AcceptanceHosts {
+		names = append(names, host.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // Answer is one intake question with the attendee's answer, as shown to the host.
@@ -600,20 +631,26 @@ var rescheduleHostTmpl = template.Must(template.New("reschedule-host").Parse(
 `))
 
 var acceptanceOrgTmpl = template.Must(template.New("acceptance-org").Parse(
-	`{{.Tf "email_greeting" .OrganizerName}}
+	`{{if .AcceptancePreview}}{{.T "email_acceptance_preview"}}
+
+{{end}}{{.Tf "email_greeting" .OrganizerName}}
 
 {{.T "email_acceptance_lead"}} {{if .AcceptInInvite}}{{.T "email_acceptance_ask_invite"}}{{else}}{{.T "email_acceptance_ask_button"}}{{end}}
 {{if .CancelsUnlessAccepted}}
 {{.T "email_acceptance_cancel_notice"}}
-{{end}}{{if .ManageURL}}
-{{.T "accept_booking"}}:
-{{.ManageURL}}
 {{end}}
-{{.T "email_label_event"}}:    {{.EventTypeName}}
-{{.T "email_label_with"}}:     {{.HostName}}
+{{.T "email_label_event"}}:    {{.AcceptanceEventName}}
+{{.T "email_label_with"}}:     {{.AcceptanceHostNames}}
 {{.T "email_label_start"}}:    {{.StartFmt}}
 {{.T "email_label_end"}}:      {{.EndFmt}}{{if .LocationValue}}
 {{.T "email_label_location"}}: {{.LocationValue}}{{end}}
+{{if or .ManageURL .AcceptancePreview}}
+{{.T "accept_booking"}}{{if .ManageURL}}:
+{{.ManageURL}}{{end}}
+{{end}}{{if or .CalendarEventURL .PreviewCalendarLink}}
+{{.T "email_open_calendar_event"}}{{if .CalendarEventURL}}:
+{{.CalendarEventURL}}{{end}}
+{{end}}
 
 {{.Tf "email_booking_reference" .BookingID}}
 {{if .CustomNote}}

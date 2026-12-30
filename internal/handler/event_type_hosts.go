@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/calnode/calnode/internal/uid"
@@ -16,6 +17,12 @@ type EventHost struct {
 	UserID   string
 	Role     string // required | rotation | optional
 	Priority int
+}
+
+type eventTypeHostInput struct {
+	UserID   string `json:"user_id"`
+	Role     string `json:"role"`
+	Priority int    `json:"priority"`
 }
 
 // resolveEventTypeHosts returns an event type's active (non-archived) hosts.
@@ -147,50 +154,12 @@ func (h *Handler) setEventTypeHosts(w http.ResponseWriter, r *http.Request, requ
 
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
-		Hosts []struct {
-			UserID   string `json:"user_id"`
-			Role     string `json:"role"`
-			Priority int    `json:"priority"`
-		} `json:"hosts"`
+		Hosts []eventTypeHostInput `json:"hosts"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if len(req.Hosts) == 0 {
-		h.writeError(w, http.StatusBadRequest, "an event type needs at least one host")
-		return
-	}
-
-	// At least one host must have a role that can accept bookings.
-	seen := map[string]bool{}
-	var hasRequired, hasRotation bool
-	for _, hh := range req.Hosts {
-		if hh.UserID == "" {
-			h.writeError(w, http.StatusBadRequest, "each host needs a user_id")
-			return
-		}
-		if seen[hh.UserID] {
-			h.writeError(w, http.StatusBadRequest, "a member can only appear once in the host list")
-			return
-		}
-		seen[hh.UserID] = true
-		switch hh.Role {
-		case "required":
-			hasRequired = true
-		case "rotation":
-			hasRotation = true
-		case "optional":
-		default:
-			h.writeError(w, http.StatusBadRequest, "host role must be 'required', 'rotation', or 'optional'")
-			return
-		}
-	}
-	if !hasRequired && !hasRotation {
-		h.writeError(w, http.StatusBadRequest, "at least one host must be required or in the rotation")
-		return
-	}
-
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "set hosts: begin tx", "error", err)
@@ -211,52 +180,12 @@ func (h *Handler) setEventTypeHosts(w http.ResponseWriter, r *http.Request, requ
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if requireCompatibleRouting {
-		switch {
-		case routingMode == "round_robin" && !hasRotation:
-			h.writeError(w, http.StatusBadRequest, "round-robin routing needs at least one rotation host")
-			return
-		case routingMode != "round_robin" && !hasRequired:
-			h.writeError(w, http.StatusBadRequest, "fixed and collective routing need at least one required host")
-			return
-		}
+	if !requireCompatibleRouting {
+		routingMode = ""
 	}
-
-	// Every host must be an existing, active member.
-	for _, hh := range req.Hosts {
-		var archivedAt sql.NullString
-		err := tx.QueryRowContext(r.Context(),
-			`SELECT archived_at FROM users WHERE id = ?`, hh.UserID).Scan(&archivedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			h.writeError(w, http.StatusBadRequest, "host not found: "+hh.UserID)
-			return
-		}
-		if err != nil {
-			h.logger.ErrorContext(r.Context(), "set hosts: validate user", "error", err)
-			h.writeError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if archivedAt.Valid {
-			h.writeError(w, http.StatusBadRequest, "cannot add an archived member as a host")
-			return
-		}
-	}
-
-	if _, err := tx.ExecContext(r.Context(),
-		`DELETE FROM event_type_hosts WHERE event_type_id = ?`, etID); err != nil {
-		h.logger.ErrorContext(r.Context(), "set hosts: clear", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
+	if err := replaceEventTypeHosts(r.Context(), tx, etID, routingMode, req.Hosts); err != nil {
+		h.writeEventTypeHostsError(w, r, err)
 		return
-	}
-	for _, hh := range req.Hosts {
-		if _, err := tx.ExecContext(r.Context(), `
-			INSERT INTO event_type_hosts (id, event_type_id, user_id, role, priority)
-			VALUES (?, ?, ?, ?, ?)`,
-			uid.New(), etID, hh.UserID, hh.Role, hh.Priority); err != nil {
-			h.logger.ErrorContext(r.Context(), "set hosts: insert", "error", err)
-			h.writeError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		h.logger.ErrorContext(r.Context(), "set hosts: commit", "error", err)
@@ -264,6 +193,84 @@ func (h *Handler) setEventTypeHosts(w http.ResponseWriter, r *http.Request, requ
 		return
 	}
 	h.logForeignEventTypeChange(r.Context(), "set_hosts", etID, ownerID, user)
-
 	h.ListEventTypeHosts(w, r)
+}
+
+type invalidEventTypeHosts string
+
+func (e invalidEventTypeHosts) Error() string { return string(e) }
+
+func (h *Handler) writeEventTypeHostsError(w http.ResponseWriter, r *http.Request, err error) {
+	var invalid invalidEventTypeHosts
+	if errors.As(err, &invalid) {
+		h.writeError(w, http.StatusBadRequest, invalid.Error())
+		return
+	}
+	h.logger.ErrorContext(r.Context(), "replace event type hosts", "error", err)
+	h.writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+// replaceEventTypeHosts validates and writes the host list within the caller's
+// transaction. A blank routingMode keeps the REST PUT's standalone behavior.
+func replaceEventTypeHosts(ctx context.Context, tx *sql.Tx, etID, routingMode string, hosts []eventTypeHostInput) error {
+	if len(hosts) == 0 {
+		return invalidEventTypeHosts("an event type needs at least one host")
+	}
+	seen := make(map[string]bool, len(hosts))
+	var hasRequired, hasRotation bool
+	for _, host := range hosts {
+		if host.UserID == "" {
+			return invalidEventTypeHosts("each host needs a user_id")
+		}
+		if seen[host.UserID] {
+			return invalidEventTypeHosts("a member can only appear once in the host list")
+		}
+		seen[host.UserID] = true
+		switch host.Role {
+		case "required":
+			hasRequired = true
+		case "rotation":
+			hasRotation = true
+		case "optional":
+		default:
+			return invalidEventTypeHosts("host role must be 'required', 'rotation', or 'optional'")
+		}
+	}
+	switch {
+	case !hasRequired && !hasRotation:
+		return invalidEventTypeHosts("at least one host must be required or in the rotation")
+	case routingMode == "round_robin" && !hasRotation:
+		return invalidEventTypeHosts("round-robin routing needs at least one rotation host")
+	case routingMode != "" && routingMode != "round_robin" && !hasRequired:
+		return invalidEventTypeHosts("fixed and collective routing need at least one required host")
+	}
+
+	for _, host := range hosts {
+		var archivedAt sql.NullString
+		err := tx.QueryRowContext(ctx,
+			`SELECT archived_at FROM users WHERE id = ?`, host.UserID).Scan(&archivedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return invalidEventTypeHosts("host not found: " + host.UserID)
+		}
+		if err != nil {
+			return fmt.Errorf("validate host: %w", err)
+		}
+		if archivedAt.Valid {
+			return invalidEventTypeHosts("cannot add an archived member as a host")
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM event_type_hosts WHERE event_type_id = ?`, etID); err != nil {
+		return fmt.Errorf("clear hosts: %w", err)
+	}
+	for _, host := range hosts {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO event_type_hosts (id, event_type_id, user_id, role, priority)
+			VALUES (?, ?, ?, ?, ?)`,
+			uid.New(), etID, host.UserID, host.Role, host.Priority); err != nil {
+			return fmt.Errorf("insert host: %w", err)
+		}
+	}
+	return nil
 }

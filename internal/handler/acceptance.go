@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/calnode/calnode/internal/booking"
+	"github.com/calnode/calnode/internal/branding"
 	"github.com/calnode/calnode/internal/calendar"
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
@@ -208,55 +210,80 @@ func (h *Handler) restartAcceptanceChecks(ctx context.Context, b *booking.Bookin
 	return h.startAcceptanceChecks(ctx, b)
 }
 
-// bookerAnswer returns the booker's answer to the invite as one of calendar.Guest*, or ""
-// when there is nowhere to read it from. An error means it could not be read right now.
-func (h *Handler) bookerAnswer(ctx context.Context, b *booking.Booking, a acceptanceBooker) (string, error) {
+// bookerInvite checks the booker's response and finds the calendar event to link in the nudge.
+// An empty response means no provider could determine the booker's answer.
+func (h *Handler) bookerInvite(ctx context.Context, b *booking.Booking, a acceptanceBooker) (calendar.GuestInvite, error) {
 	switch b.InviteDelivery {
 	case booking.InviteByNone:
-		return "", nil
+		return calendar.GuestInvite{}, nil
 	case booking.InviteByCalnode:
 		// Answers arrive by email (rsvp_inbound.go), but only for an invite that went out
 		// with a private reply address while tracking is set up.
 		var organizer string
 		if err := h.db.QueryRowContext(ctx,
 			`SELECT invite_organizer FROM bookings WHERE id = ?`, b.ID).Scan(&organizer); err != nil {
-			return "", err
+			return calendar.GuestInvite{}, err
 		}
 		if base := h.rsvpAddress(ctx); base == "" || !isReplyAddressFor(organizer, base) {
-			return "", nil
+			return calendar.GuestInvite{}, nil
 		}
-		return a.rsvp, nil
+		return calendar.GuestInvite{Response: a.rsvp}, nil
 	}
 
 	gc := h.getCal()
 	if gc == nil {
-		return "", nil
+		return calendar.GuestInvite{}, nil
 	}
 	hosts, err := h.assignedHosts(ctx, b.ID)
 	if err != nil {
-		return "", err
+		return calendar.GuestInvite{}, err
 	}
-	// Each host of a group booking has their own event and so their own invite. Accepting any
-	// one of them means the booker is coming.
-	answer := ""
+	// Group bookings can have several invites. Any acceptance stops the checks, while
+	// the reminder can link to any pending invite that has a guest-facing URL.
+	var invite, details calendar.GuestInvite
 	var firstErr error
 	for _, host := range hosts {
-		got, err := gc.GuestResponse(ctx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider, a.email)
-		switch {
-		case err != nil:
+		got, err := gc.GuestInvite(ctx, host.UserID, host.ExternalCalendarID, host.ExternalEventID, host.ExternalProvider, a.email)
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
-		case got == calendar.GuestAccepted:
+			continue
+		}
+		if got.Response == calendar.GuestAccepted {
 			return got, nil
-		case got != "" && (answer == "" || answer == calendar.GuestNeedsAction):
-			answer = got
+		}
+		if got.Response != "" && (invite.Response == "" || invite.Response == calendar.GuestNeedsAction) {
+			invite = got
+		}
+		if got.Response != calendar.GuestDeclined && details.EventURL == "" &&
+			(got.EventURL != "" || details.Title == "") {
+			details = got
 		}
 	}
 	if firstErr != nil {
-		return "", firstErr
+		return calendar.GuestInvite{}, firstErr
 	}
-	return answer, nil
+	if details.EventURL != "" || invite.Title == "" {
+		invite.Title, invite.EventURL = details.Title, details.EventURL
+	}
+	return invite, nil
+}
+
+// pendingAcceptanceBooking returns the booking while it still matches this chain's time.
+// The caller handles host changes separately, since they need a fresh chain.
+func (h *Handler) pendingAcceptanceBooking(ctx context.Context, job acceptanceJob, now time.Time) (*booking.Booking, error) {
+	b, err := h.bookingSvc.Get(ctx, job.BookingID)
+	if errors.Is(err, booking.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if b.Status != "confirmed" || !now.Before(b.StartAt) || job.StartAt != b.StartAt.UTC().Format(time.RFC3339) {
+		return nil, nil
+	}
+	return b, nil
 }
 
 // JobAcceptanceCheck runs one step of a booking's acceptance chain. Settings are read as they
@@ -268,16 +295,10 @@ func (h *Handler) JobAcceptanceCheck(ctx context.Context, payload string) error 
 	if err := json.Unmarshal([]byte(payload), &job); err != nil {
 		return fmt.Errorf("acceptance: parse job: %w", err)
 	}
-	b, err := h.bookingSvc.Get(ctx, job.BookingID)
-	if errors.Is(err, booking.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
 	now := time.Now()
-	if b.Status != "confirmed" || !now.Before(b.StartAt) || job.StartAt != b.StartAt.UTC().Format(time.RFC3339) {
-		return nil // cancelled, started, or moved (the reschedule started its own chain)
+	b, err := h.pendingAcceptanceBooking(ctx, job, now)
+	if err != nil || b == nil {
+		return err
 	}
 	s, err := h.loadAcceptanceSettings(ctx, b.EventTypeID)
 	if err != nil {
@@ -301,19 +322,46 @@ func (h *Handler) JobAcceptanceCheck(ctx context.Context, payload string) error 
 		// about yet, and an answer to the old one is gone with its event. Begin again.
 		return h.startAcceptanceChecks(ctx, b)
 	}
-	if s.DaytimeOnly {
-		if at := nextDaytime(now, a.tz); at.After(now) {
-			return h.postponeAcceptance(ctx, job, at)
-		}
+	if at := s.runAt(now, 0, a.tz); at.After(now) {
+		return h.postponeAcceptance(ctx, job, at)
 	}
 
 	askCtx, stopAsking := context.WithTimeout(ctx, acceptanceAskTimeout)
-	answer, err := h.bookerAnswer(askCtx, b, a)
+	invite, err := h.bookerInvite(askCtx, b, a)
 	stopAsking()
 	if err != nil {
 		h.logger.WarnContext(ctx, "acceptance: could not read the booker's answer", "error", err, "booking_id", b.ID)
 		return h.retryAcceptance(ctx, job)
 	}
+
+	// The calendar lookup can outlast a reschedule, reassignment, RSVP or settings change.
+	now = time.Now()
+	b, err = h.pendingAcceptanceBooking(ctx, job, now)
+	if err != nil || b == nil {
+		return err
+	}
+	s, err = h.loadAcceptanceSettings(ctx, b.EventTypeID)
+	if err != nil || !s.Enabled {
+		return err
+	}
+	bookerNow, err := h.loadAcceptanceBooker(ctx, b.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("acceptance: reload booker: %w", err)
+	}
+	if bookerNow.rsvp == calendar.GuestAccepted {
+		return nil
+	}
+	if job.HostID != b.HostID {
+		return h.startAcceptanceChecks(ctx, b)
+	}
+	if invite.Response != calendar.GuestAccepted && bookerNow.rsvp != a.rsvp {
+		invite.Response = bookerNow.rsvp
+	}
+	a = bookerNow
+	answer := invite.Response
 	if rsvpStatuses[answer] && answer != a.rsvp {
 		if err := h.recordCalendarAnswer(ctx, b.ID, a.rsvp, answer); err != nil {
 			return err
@@ -322,8 +370,11 @@ func (h *Handler) JobAcceptanceCheck(ctx context.Context, payload string) error 
 	if answer == calendar.GuestAccepted {
 		return nil
 	}
+	if at := s.runAt(now, 0, a.tz); at.After(now) {
+		return h.postponeAcceptance(ctx, job, at)
+	}
 	if job.Step < len(s.Nudges) {
-		return h.acceptanceNudge(ctx, b, a, s, job, answer)
+		return h.acceptanceNudge(ctx, b, a, s, job, invite)
 	}
 	return h.acceptanceFinal(ctx, b, a, s, job, answer)
 }
@@ -368,22 +419,22 @@ func acceptanceCancellable(b *booking.Booking, s acceptanceSettings, at time.Tim
 		!at.After(b.StartAt.Add(-acceptanceCancelCutoff))
 }
 
-func (h *Handler) acceptanceNudge(ctx context.Context, b *booking.Booking, a acceptanceBooker, s acceptanceSettings, job acceptanceJob, answer string) error {
+func (h *Handler) acceptanceNudge(ctx context.Context, b *booking.Booking, a acceptanceBooker, s acceptanceSettings, job acceptanceJob, invite calendar.GuestInvite) error {
 	last := job.Step == len(s.Nudges)-1
 	gap := s.CancelAfter
 	if !last {
 		gap = s.Nudges[job.Step+1]
 	}
 	nextAt := s.runAt(time.Now(), gap, a.tz)
-	declined := answer == calendar.GuestDeclined
+	declined := invite.Response == calendar.GuestDeclined
 	finalNext := last && acceptanceCancellable(b, s, nextAt)
 
 	// Someone who said no is not asked again; later steps only see whether they changed
 	// their mind.
 	warned := false
 	if !declined {
-		warned = finalNext && answer != "" && h.isEmailEnabled()
-		if err := h.sendAcceptanceNudge(ctx, b, job, answer, warned); err != nil {
+		warned = finalNext && invite.Response != "" && h.isEmailEnabled()
+		if err := h.sendAcceptanceNudge(ctx, b, job, invite, warned); err != nil {
 			h.logger.WarnContext(ctx, "acceptance: nudge not sent", "error", err, "booking_id", b.ID)
 			return h.retryAcceptance(ctx, job)
 		}
@@ -401,7 +452,7 @@ func (h *Handler) acceptanceNudge(ctx context.Context, b *booking.Booking, a acc
 
 // sendAcceptanceNudge raises the webhook and emails the booker. The webhook goes first and is
 // keyed on the chain and step, so a retry after a failed email does not text the booker twice.
-func (h *Handler) sendAcceptanceNudge(ctx context.Context, b *booking.Booking, job acceptanceJob, answer string, warn bool) error {
+func (h *Handler) sendAcceptanceNudge(ctx context.Context, b *booking.Booking, job acceptanceJob, invite calendar.GuestInvite, warn bool) error {
 	d, err := h.loadCancellationData(ctx, b)
 	if err != nil {
 		return err
@@ -417,7 +468,7 @@ func (h *Handler) sendAcceptanceNudge(ctx context.Context, b *booking.Booking, j
 			Status:        b.Status,
 			LocationValue: b.LocationValue,
 			CreatedAt:     b.CreatedAt.UTC().Format(time.RFC3339),
-			RSVPStatus:    answer,
+			RSVPStatus:    invite.Response,
 			NudgeNumber:   job.Step + 1,
 		}, key); err != nil {
 			return fmt.Errorf("enqueue webhook: %w", err)
@@ -429,6 +480,9 @@ func (h *Handler) sendAcceptanceNudge(ctx context.Context, b *booking.Booking, j
 
 	d.BaseURL = h.publicURL()
 	h.applyBranding(ctx, &d)
+	for _, host := range h.displayHostsForBooking(ctx, b.ID) {
+		d.AcceptanceHosts = append(d.AcceptanceHosts, host.emailHost(d.BaseURL))
+	}
 	var note, subject sql.NullString
 	if err := h.db.QueryRowContext(ctx,
 		`SELECT msg_acceptance, subj_acceptance FROM event_types WHERE id = ?`, b.EventTypeID).Scan(&note, &subject); err != nil {
@@ -439,10 +493,15 @@ func (h *Handler) sendAcceptanceNudge(ctx context.Context, b *booking.Booking, j
 	if err != nil {
 		return err
 	}
-	d.ManageURL = h.publicURL() + "/manage/" + tok
-	d.AcceptInInvite = answer != ""
+	d.ManageURL = strings.TrimRight(d.BaseURL, "/") + "/manage/" + tok
+	d.CalendarEventTitle, d.CalendarEventURL = invite.Title, invite.EventURL
+	d.AcceptInInvite = invite.Response != ""
 	d.CancelsUnlessAccepted = warn
 	return mailer.SendAcceptanceNudge(ctx, h.mailer, d)
+}
+
+func (host hostDisplay) emailHost(baseURL string) mailer.BookingHost {
+	return mailer.BookingHost{Name: host.Name, AvatarURL: branding.AbsoluteAssetURL(host.AvatarURL, baseURL)}
 }
 
 func (h *Handler) acceptanceFinal(ctx context.Context, b *booking.Booking, a acceptanceBooker, s acceptanceSettings, job acceptanceJob, answer string) error {
@@ -454,12 +513,19 @@ func (h *Handler) acceptanceFinal(ctx context.Context, b *booking.Booking, a acc
 	}
 	// The stored reason is read by hosts; the booker's email gets it in their own language.
 	const reasonKey = "acceptance_cancel_reason"
-	cancelled, err := h.bookingSvc.CancelUnaccepted(ctx, b.ID, b.StartAt, h.operatorLocale(ctx).T(reasonKey))
+	cancelled, err := h.bookingSvc.CancelUnaccepted(ctx, b.ID, b.HostID, b.StartAt, h.operatorLocale(ctx).T(reasonKey))
 	if err != nil {
 		return err
 	}
 	if !cancelled {
-		return nil // accepted, moved or cancelled while the calendar was being asked
+		current, err := h.pendingAcceptanceBooking(ctx, job, time.Now())
+		if err != nil || current == nil {
+			return err
+		}
+		if current.HostID != job.HostID {
+			return h.startAcceptanceChecks(ctx, current)
+		}
+		return nil
 	}
 	h.logger.InfoContext(ctx, "acceptance: booking cancelled, invite not accepted", "booking_id", b.ID)
 	b, err = h.bookingSvc.Get(ctx, b.ID)

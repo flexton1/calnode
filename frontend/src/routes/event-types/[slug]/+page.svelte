@@ -168,6 +168,7 @@
 
 	type Host = { user_id: string; name: string; email: string };
 	type TogetherHost = Host & { optional: boolean };
+	type HostAssignment = Pick<EventTypeHost, 'user_id' | 'role' | 'priority'>;
 
 	// Q1: just me, or specific people?  Q2 (people only): rotate, or all attend?
 	let hostScope = $state<'me' | 'people'>('me');
@@ -175,7 +176,8 @@
 	// Rotation pool (each "rotation"); together = required + optional join-if-free.
 	let rotationHosts = $state<Host[]>([]);
 	let togetherHosts = $state<TogetherHost[]>([]);
-	let hostsLoaded = $state(false);
+	let savedHosts = $state<EventTypeHost[] | null>(null);
+	let loadingHostsSlug = $state<string | null>(null);
 	let transferOwner = $state('');
 	let transferring = $state(false);
 	let transferHosts = $state<EventTypeHost[]>([]);
@@ -200,24 +202,45 @@
 	const routingMode = $derived(
 		hostScope === 'me' ? 'fixed' : staffing === 'rotate' ? 'round_robin' : 'collective'
 	);
+	const hostAssignments = $derived.by((): HostAssignment[] => {
+		if (routingMode === 'round_robin') {
+			return rotationHosts.map((host, priority) => ({ user_id: host.user_id, role: 'rotation', priority }));
+		}
+		if (routingMode === 'collective') {
+			return togetherHosts.map((host, priority) => ({
+				user_id: host.user_id, role: host.optional ? 'optional' : 'required', priority
+			}));
+		}
+		// An admin editing someone else's single-host event still assigns its owner.
+		const ownerId = et?.owner_id ?? $currentUser?.id;
+		return ownerId ? [{ user_id: ownerId, role: 'required', priority: 0 }] : [];
+	});
 	// An admin editing someone else's event type: "Just me" then means the owner, and the
 	// owner's connections, not the admin's, decide which meeting links can be generated.
 	const editingForOwner = $derived(!!et && et.owned === false && et.can_edit !== false);
 	const ownerLabel = $derived(et?.owner_name || et?.owner_email || $t('eventTypeEditor.ownerFallback'));
 
-	async function loadHosts() {
+	function applyHosts(items: EventTypeHost[]) {
+		const activeHosts = items.filter((host) => !host.archived);
+		savedHosts = activeHosts;
+		transferHosts = activeHosts.filter(h => h.role === 'required' && h.user_id !== $currentUser?.id);
+		const toHost = (h: EventTypeHost): Host => ({ user_id: h.user_id, name: h.name, email: h.email });
+		rotationHosts = activeHosts.filter((h) => h.role === 'rotation').map(toHost);
+		togetherHosts = activeHosts
+			.filter((h) => h.role === 'required' || h.role === 'optional')
+			.map((h) => ({ ...toHost(h), optional: h.role === 'optional' }));
+	}
+
+	async function loadHosts(eventSlug = slug) {
+		if (loadingHostsSlug === eventSlug) return;
+		loadingHostsSlug = eventSlug;
 		try {
-			const res = await api.get<{ items: EventTypeHost[] }>(`/v1/event-types/${slug}/hosts`);
-			const items = res.items ?? [];
-			transferHosts = items.filter(h => h.role === 'required' && h.user_id !== $currentUser?.id);
-			const toHost = (h: EventTypeHost): Host => ({ user_id: h.user_id, name: h.name, email: h.email });
-			rotationHosts = items.filter((h) => h.role === 'rotation').map(toHost);
-			togetherHosts = items
-				.filter((h) => h.role === 'required' || h.role === 'optional')
-				.map((h) => ({ ...toHost(h), optional: h.role === 'optional' }));
-			hostsLoaded = true;
+			const res = await api.get<{ items: EventTypeHost[] }>(`/v1/event-types/${eventSlug}/hosts`);
+			if (loadingHostsSlug === eventSlug) applyHosts(res.items ?? []);
 		} catch (e: any) {
-			toast.error(e.message || tr('eventTypeEditor.error.loadHosts'));
+			if (loadingHostsSlug === eventSlug) toast.error(e.message || tr('eventTypeEditor.error.loadHosts'));
+		} finally {
+			if (loadingHostsSlug === eventSlug) loadingHostsSlug = null;
 		}
 	}
 
@@ -243,7 +266,6 @@
 	function setScope(s: 'me' | 'people') {
 		hostScope = s;
 		if (s === 'people') {
-			if (!hostsLoaded) loadHosts();
 			loadMembers();
 			loadTeams();
 		}
@@ -344,12 +366,12 @@
 	let testError   = $state<Partial<Record<MsgKey, string>>>({});
 
 	let allowPhoneCall = $state(false);
-	const slug = $page.params.slug;
+	const slug = $derived($page.params.slug ?? '');
 
-	async function loadET() {
+	async function loadET(eventSlug = slug) {
 		etError = '';
 		try {
-			et = await api.get<EventType>(`/v1/event-types/${slug}`);
+			et = await api.get<EventType>(`/v1/event-types/${eventSlug}`);
 			allowPhoneCall = et.allow_phone_call;
 			form = {
 				display_order: et.display_order,
@@ -402,6 +424,7 @@
 	}
 
 	async function saveET() {
+		if (!et || et.can_edit === false || etSaving) return;
 		if (!Number.isSafeInteger(form.display_order)) { toast.error(tr('eventTypeEditor.validation.directoryOrder')); return; }
 		if (!form.name.trim()) { toast.error(tr('eventTypeEditor.validation.name')); return; }
 		if (form.duration_minutes < 5) { toast.error(tr('eventTypeEditor.validation.duration')); return; }
@@ -410,15 +433,39 @@
 		// including when the person is editing something else entirely.
 		if (form.slot_interval_minutes < 1) { toast.error(tr('eventTypeEditor.validation.slotInterval')); return; }
 		if (form.max_active_bookings < 0) { toast.error(tr('eventTypeEditor.validation.maxActive')); return; }
-		if (routingMode === 'round_robin' && rotationHosts.length === 0) {
-			toast.error(tr('eventTypeEditor.validation.rotation')); return;
+		// An unrelated save must also work while hosts are loading or if a saved event
+		// has no usable hosts. Only deliberate routing edits validate or replace the pool.
+		const modeChanged = routingMode !== (et.routing_mode ?? 'fixed');
+		const strategyChanged = rrStrategy !== (et.rr_strategy ?? 'even');
+		const hosts = hostAssignments;
+		const previousHosts = savedHosts?.filter((host) =>
+			routingMode === 'round_robin' ? host.role === 'rotation' : host.role !== 'rotation'
+		);
+		const hostListChanged = routingMode !== 'fixed' && previousHosts !== undefined &&
+			(previousHosts.length !== hosts.length || hosts.some((host, index) =>
+				host.user_id !== previousHosts[index].user_id || host.role !== previousHosts[index].role));
+		const replaceHosts = modeChanged || hostListChanged;
+		if (replaceHosts || (strategyChanged && routingMode === 'round_robin')) {
+			if (routingMode === 'round_robin' && hosts.length === 0) {
+				activeTab = 'hosts';
+				toast.error(tr('eventTypeEditor.validation.rotation')); return;
+			}
+			if (routingMode === 'collective' && !hosts.some((h) => h.role === 'required')) {
+				activeTab = 'hosts';
+				toast.error(tr('eventTypeEditor.validation.collective')); return;
+			}
 		}
-		if (routingMode === 'collective' && !togetherHosts.some((h) => !h.optional)) {
-			toast.error(tr('eventTypeEditor.validation.collective')); return;
-		}
+		// The rotation editor changes the rotation pool. Keep existing cohosts
+		// unless their membership was changed to rotation or the routing mode changed.
+		const hostIds = new Set(hosts.map((host) => host.user_id));
+		const cohosts = !modeChanged && routingMode === 'round_robin'
+			? savedHosts?.filter((host) => host.role !== 'rotation' && !hostIds.has(host.user_id)) ?? []
+			: [];
+		const updatedHosts = [...hosts, ...cohosts.map(({ user_id, role, priority }) => ({ user_id, role, priority }))];
+		const editingSlug = et.slug;
 		etSaving = true;
 		try {
-			const updated = await api.patch<EventType>(`/v1/event-types/${slug}`, {
+			const updated = await api.patch<EventType>(`/v1/event-types/${editingSlug}`, {
 				display_order: form.display_order,
 				slug: form.slug.trim(),
 				name: form.name.trim(),
@@ -444,8 +491,9 @@
 				max_active_bookings: Number(form.max_active_bookings),
 				price_cents: Math.max(0, Math.round(Number(priceMajor) * 100)) || 0,
 				currency: form.currency.trim().toLowerCase() || 'usd',
-				routing_mode: routingMode,
-				rr_strategy: rrStrategy,
+				...(modeChanged ? { routing_mode: routingMode } : {}),
+				...(strategyChanged ? { rr_strategy: rrStrategy } : {}),
+				...(replaceHosts ? { hosts: updatedHosts } : {}),
 				reminders,
 				answers_in_host_email: answersInHostEmail,
 				answers_in_calendar_event: answersInCalendarEvent,
@@ -466,35 +514,20 @@
 			});
 			// A rename moves the row out from under the name this page was loaded with, so
 			// every request after the PATCH has to use the one the server just confirmed.
-			const effSlug = updated?.slug || slug;
-
-			if (routingMode === 'round_robin') {
-				await api.put(`/v1/event-types/${effSlug}/hosts`, {
-					hosts: rotationHosts.map((hh, i) => ({ user_id: hh.user_id, role: 'rotation', priority: i })),
-				});
-			} else if (routingMode === 'collective') {
-				await api.put(`/v1/event-types/${effSlug}/hosts`, {
-					hosts: togetherHosts.map((hh, i) => ({
-						user_id: hh.user_id, role: hh.optional ? 'optional' : 'required', priority: i,
-					})),
-				});
-			} else {
-				// The owner, not the person saving: an admin saving someone else's single-host
-				// event type would otherwise make themselves its host.
-				await api.put(`/v1/event-types/${effSlug}/hosts`, {
-					hosts: [{ user_id: et?.owner_id ?? $currentUser?.id, role: 'required', priority: 0 }],
-				});
-			}
+			const effSlug = updated.slug;
+			et = updated;
 			toast.success(tr('eventTypeEditor.toast.saved'));
 			// The URL carries the slug, so a rename has to move the page too or a reload
 			// lands on a 404. replaceState: the old address no longer resolves, and
 			// leaving it in history is a back button that breaks.
 			if (effSlug !== slug) {
 				await goto(`${base}/event-types/${effSlug}`, { replaceState: true });
-				return;
 			}
-			await loadET();
-			await loadHosts();
+			await loadET(effSlug);
+			if (replaceHosts || (effSlug !== editingSlug && savedHosts === null)) {
+				savedHosts = null;
+				await loadHosts(effSlug);
+			}
 		} catch (e: any) {
 			toast.error(e.message || tr('eventTypeEditor.toast.saveFailed'));
 		} finally {
@@ -547,7 +580,7 @@
 	onMount(async () => {
 		await loadET();
 		// Editor-only data — skip for read-only hosts.
-		if (et?.can_edit === false) return;
+		if (!et || et.can_edit === false) return;
 		// Connected calendar — best-effort; drives the meeting-link hint only, and only
 		// for the owner's own event types (see calStatus).
 		if (et?.owned !== false) {
@@ -972,7 +1005,13 @@
 <div class="mb-8">
 	<h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-muted-foreground">{$t('eventTypeEditor.tabs.hosts')}</h2>
 	<div class="rounded-lg border bg-card p-6">
-		<div>
+		{#if loadingHostsSlug !== null}
+			<p class="text-sm text-muted-foreground">{$t('common.loading')}</p>
+		{:else if savedHosts === null}
+			<p class="mb-2 text-sm text-destructive">{$t('eventTypeEditor.error.loadHosts')}</p>
+			<Button variant="outline" onclick={() => loadHosts()}>{$t('common.refresh')}</Button>
+		{:else}
+		<fieldset class="min-w-0" disabled={etSaving}>
 			<p class="-mt-1 mb-4 text-sm text-muted-foreground">{$t('eventTypeEditor.hosts.intro')}</p>
 
 			<!-- Q1 — who can host -->
@@ -1116,7 +1155,8 @@
 					</div>
 				{/if}
 			{/if}
-		</div>
+		</fieldset>
+		{/if}
 	</div>
 </div>
 {/if}

@@ -149,6 +149,8 @@
   "email_acceptance_lead": "Solo un breve messaggio: non ha ancora confermato la sua prenotazione.",
   "email_acceptance_ask_invite": "Può accettare l'invito del calendario o confermare qui sotto?",
   "email_acceptance_ask_button": "Può confermare qui sotto?",
+  "email_open_calendar_event": "Apri l’evento nel calendario",
+  "email_acceptance_preview": "Questa è un’anteprima. I pulsanti sono inattivi.",
   "email_acceptance_cancel_notice": "Se non riceviamo una risposta, la prenotazione sarà annullata automaticamente.",
   "acceptance_cancel_reason": "L'invito non è stato accettato in tempo.",
   "accept_booking": "Sì, ci sarò",

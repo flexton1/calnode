@@ -149,6 +149,8 @@
   "email_acceptance_lead": "Só uma mensagem rápida: ainda não confirmou a sua marcação.",
   "email_acceptance_ask_invite": "Pode aceitar o convite do calendário ou confirmar abaixo?",
   "email_acceptance_ask_button": "Pode confirmar abaixo?",
+  "email_open_calendar_event": "Abrir evento no calendário",
+  "email_acceptance_preview": "Esta é uma pré-visualização. Os botões estão inativos.",
   "email_acceptance_cancel_notice": "Se não tivermos notícias suas, a marcação será cancelada automaticamente.",
   "acceptance_cancel_reason": "O convite não foi aceite a tempo.",
   "accept_booking": "Sim, vou estar presente",

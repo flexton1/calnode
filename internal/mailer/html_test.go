@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/calnode/calnode/internal/i18n"
 )
 
 func sampleBookingData() BookingData {
@@ -39,6 +41,7 @@ func TestRenderHTML_allTemplates(t *testing.T) {
 		"reschedule-org":  renderHTML(htmlRescheduleOrg, d),
 		"reschedule-host": renderHTML(htmlRescheduleHost, d),
 		"reminder-org":    renderHTML(htmlReminderOrg, d),
+		"acceptance-org":  renderHTML(htmlAcceptanceOrg, d),
 	}
 	for name, out := range cases {
 		if strings.TrimSpace(out) == "" {
@@ -85,6 +88,51 @@ func TestRenderHTML_allTemplates(t *testing.T) {
 	}
 	if strings.Index(withBanner, "cdn.example.com/logo.png") > strings.Index(withBanner, "cdn.example.com/banner.png") {
 		t.Error("confirm-org: banner should render after the logo, not before")
+	}
+}
+
+func TestRenderAcceptance_UsesExistingCalendarEvent(t *testing.T) {
+	d := sampleBookingData()
+	d.Locale = i18n.Get("es")
+	d.CalendarEventTitle = "Planning <Q2>"
+	d.CalendarEventURL = "https://calendar.google.com/calendar/event?eid=booked&hl=es"
+	d.AcceptanceHosts = []BookingHost{
+		{Name: "Ana & Co", AvatarURL: "https://booking.example.com/avatars/ana"},
+		{Name: "Luis"},
+	}
+	_, body, html, ok := RenderBody("acceptance", d)
+	if !ok {
+		t.Fatal("acceptance email template missing")
+	}
+	for _, want := range []string{"Planning <Q2>", "Ana & Co, Luis", "Abrir evento del calendario", d.CalendarEventURL, d.ManageURL} {
+		if !strings.Contains(body, want) {
+			t.Errorf("plain-text email missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"Planning &lt;Q2&gt;", "Ana &amp; Co", "Luis", "Abrir evento del calendario",
+		`href="https://calendar.google.com/calendar/event?eid=booked&amp;hl=es"`,
+		`src="https://booking.example.com/avatars/ana"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML email missing %q", want)
+		}
+	}
+	if strings.Count(html, "<img") != 1 || strings.Contains(html, "action=TEMPLATE") || strings.Contains(body, "action=TEMPLATE") {
+		t.Error("acceptance email added an unexpected image or a new-event link")
+	}
+}
+
+func TestRenderAcceptance_ShowsBothDatesForAnOvernightEvent(t *testing.T) {
+	d := sampleBookingData()
+	d.StartAt = time.Date(2026, 6, 22, 23, 30, 0, 0, time.UTC)
+	d.EndAt = d.StartAt.Add(time.Hour)
+	d.OrganizerTimezone = "UTC"
+	_, text, html, _ := RenderBody("acceptance", d)
+	for _, want := range []string{d.StartFmt(), d.EndFmt()} {
+		if !strings.Contains(text, want) || !strings.Contains(html, want) {
+			t.Errorf("acceptance reminder is missing %q from the text or HTML", want)
+		}
 	}
 }
 

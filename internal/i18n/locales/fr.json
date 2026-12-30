@@ -149,6 +149,8 @@
   "email_acceptance_lead": "Juste un petit message : vous n'avez pas encore confirmé votre réservation.",
   "email_acceptance_ask_invite": "Pouvez-vous accepter l'invitation de calendrier, ou confirmer ci-dessous ?",
   "email_acceptance_ask_button": "Pouvez-vous confirmer ci-dessous ?",
+  "email_open_calendar_event": "Ouvrir l’événement dans le calendrier",
+  "email_acceptance_preview": "Ceci est un aperçu. Les boutons sont inactifs.",
   "email_acceptance_cancel_notice": "Sans réponse de votre part, la réservation sera annulée automatiquement.",
   "acceptance_cancel_reason": "L'invitation n'a pas été acceptée à temps.",
   "accept_booking": "Oui, je serai là",

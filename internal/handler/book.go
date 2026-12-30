@@ -139,8 +139,7 @@ func firstRune(s string) string {
 }
 
 // displayHosts resolves the faces to show for an event type's booking page by
-// routing mode: the single required host (Normal), the top-priority rotation host
-// (round-robin — best-effort, the actual pick happens at booking time), or all
+// routing mode: the required host (Normal), the rotation team (round-robin), or all
 // required hosts (Group). Archived members are excluded.
 func (h *Handler) displayHosts(ctx context.Context, etID, mode string) []hostDisplay {
 	role := "required"
@@ -148,7 +147,7 @@ func (h *Handler) displayHosts(ctx context.Context, etID, mode string) []hostDis
 		role = "rotation"
 	}
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT u.name, COALESCE(u.avatar_url, '')
+		SELECT u.id, u.name, COALESCE(u.avatar_url, '')
 		FROM event_type_hosts eth JOIN users u ON u.id = eth.user_id
 		WHERE eth.event_type_id = ? AND eth.role = ? AND u.archived_at IS NULL
 		ORDER BY eth.priority ASC, u.name ASC`, etID, role)
@@ -159,11 +158,12 @@ func (h *Handler) displayHosts(ctx context.Context, etID, mode string) []hostDis
 	defer rows.Close()
 	var out []hostDisplay
 	for rows.Next() {
-		var name, avatar string
-		if err := rows.Scan(&name, &avatar); err != nil {
+		var host hostDisplay
+		if err := rows.Scan(&host.ID, &host.Name, &host.AvatarURL); err != nil {
 			continue
 		}
-		out = append(out, hostDisplay{Name: name, Initial: firstRune(name), AvatarURL: avatar})
+		host.Initial = firstRune(host.Name)
+		out = append(out, host)
 	}
 	// Round-robin shows the whole rotation team by default (stacked faces) — anyone in
 	// the pool might take the meeting. Showing only the top-priority host was misleading:

@@ -168,16 +168,23 @@ var htmlReminderOrg = content(`{{define "content"}}
 {{end}}`)
 
 var htmlAcceptanceOrg = content(`{{define "content"}}
+{{if .AcceptancePreview}}<p style="margin:0 0 16px;color:#52525b;font-size:13px;">{{.T "email_acceptance_preview"}}</p>{{end}}
 <p style="margin:0 0 4px;">{{.Tf "email_greeting" .OrganizerName}}</p>
 <p style="margin:0 0 20px;color:#52525b;">{{.T "email_acceptance_lead"}} {{if .AcceptInInvite}}{{.T "email_acceptance_ask_invite"}}{{else}}{{.T "email_acceptance_ask_button"}}{{end}}</p>
 {{if .CancelsUnlessAccepted}}<p style="margin:0 0 20px;font-weight:500;">{{.T "email_acceptance_cancel_notice"}}</p>{{end}}
-{{if .ManageURL}}<a href="{{.ManageURL}}" style="display:block;text-align:center;text-decoration:none;background:#18181b;color:#ffffff;font-size:14px;font-weight:500;padding:11px 16px;border-radius:8px;margin-bottom:20px;">{{.T "accept_booking"}}</a>{{end}}
 {{template "cardOpen" .}}
-<tr>` + labelTD + `{{.T "email_label_event"}}</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.EventTypeName}}</td></tr>
-<tr>` + labelTD + `{{.T "email_label_with"}}</td>` + valueTD + `{{.HostName}}</td></tr>
-<tr>` + labelTD + `{{.T "email_label_when"}}</td>` + valueTD + `{{.WhenFmt}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_event"}}</td><td style="padding:5px 0;font-weight:500;vertical-align:top;">{{.AcceptanceEventName}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_with"}}</td>` + valueTD + `
+{{range .AcceptanceHosts}}<div style="margin-bottom:4px;">
+{{if .AvatarURL}}<img src="{{.AvatarURL}}" alt="" width="28" height="28" style="display:inline-block;width:28px;height:28px;border:0;border-radius:50%;vertical-align:middle;margin-right:6px;">{{end}}{{.Name}}
+</div>{{else}}{{.HostName}}{{end}}
+</td></tr>
+<tr>` + labelTD + `{{.T "email_label_start"}}</td>` + valueTD + `{{.StartFmt}}</td></tr>
+<tr>` + labelTD + `{{.T "email_label_end"}}</td>` + valueTD + `{{.EndFmt}}</td></tr>
 {{if .LocationValue}}<tr>` + labelTD + `{{.T "email_label_location"}}</td><td style="padding:5px 0;vertical-align:top;word-break:break-word;">{{.LocationValue}}</td></tr>{{end}}
 {{template "cardClose" .}}
+{{if or .ManageURL .AcceptancePreview}}<a{{if .ManageURL}} href="{{.ManageURL}}"{{end}} style="display:block;text-align:center;text-decoration:none;background:#18181b;color:#ffffff;font-size:14px;font-weight:500;padding:11px 16px;border-radius:8px;margin-bottom:10px;">{{.T "accept_booking"}}</a>{{end}}
+{{if or .CalendarEventURL .PreviewCalendarLink}}<a{{if .CalendarEventURL}} href="{{.CalendarEventURL}}"{{end}} style="display:block;text-align:center;text-decoration:none;border:1px solid #d4d4d8;color:#18181b;font-size:14px;font-weight:500;padding:10px 16px;border-radius:8px;">{{.T "email_open_calendar_event"}}</a>{{end}}
 {{template "ref" .}}
 {{template "note" .}}
 {{end}}`)

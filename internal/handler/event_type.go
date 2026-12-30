@@ -636,13 +636,15 @@ type patchEventTypeRequest struct {
 	PriceCents            *int    `json:"price_cents,omitempty" jsonschema:"price in cents, or 0 for free"`
 	Currency              *string `json:"currency,omitempty" jsonschema:"lowercase ISO 4217 currency code such as usd"`
 	Reminders             *[]int  `json:"reminders,omitempty" jsonschema:"reminder lead times in hours, or an empty list to clear all reminders"`
+
+	Hosts *[]eventTypeHostInput `json:"hosts,omitempty" jsonschema:"replace all hosts together with the event type settings"`
 }
 
 // PatchEventType handles PATCH /v1/event-types/{slug}.
 func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	slug := r.PathValue("slug")
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 
 	var req patchEventTypeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1004,8 +1006,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		set("acceptance_cancel_after_minutes", *req.AcceptanceCancelAfter)
 	}
 
-	// Keep the rename check and all settings writes together, including a
-	// reminder change made in the same request.
+	// Keep the rename check, settings, reminders and host writes together.
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "patch event type: begin", "error", err)
@@ -1016,11 +1017,11 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 
 	// Recheck the event inside the write transaction. A concurrent archive,
 	// rename, or transfer may have committed while location validation ran.
-	var liveOwnerID string
+	var liveOwnerID, liveRoutingMode string
 	var currentlyArchived bool
 	err = tx.QueryRowContext(r.Context(),
-		`SELECT user_id, archived_at IS NOT NULL FROM event_types WHERE id = ? AND slug = ?`, etID, slug).
-		Scan(&liveOwnerID, &currentlyArchived)
+		`SELECT user_id, routing_mode, archived_at IS NOT NULL FROM event_types WHERE id = ? AND slug = ?`, etID, slug).
+		Scan(&liveOwnerID, &liveRoutingMode, &currentlyArchived)
 	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, liveOwnerID)) {
 		h.writeError(w, http.StatusNotFound, "event type not found")
 		return
@@ -1103,6 +1104,15 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		if err := replaceEventTypeReminders(r.Context(), tx, etID, *req.Reminders); err != nil {
 			h.logger.ErrorContext(r.Context(), "patch event type: replace reminders", "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+	}
+	if req.Hosts != nil {
+		if req.RoutingMode != nil {
+			liveRoutingMode = *req.RoutingMode
+		}
+		if err := replaceEventTypeHosts(r.Context(), tx, etID, liveRoutingMode, *req.Hosts); err != nil {
+			h.writeEventTypeHostsError(w, r, err)
 			return
 		}
 	}

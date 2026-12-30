@@ -70,14 +70,14 @@ func (s Settings) ApplyTo(d *mailer.BookingData, baseURL string) {
 	d.BrandName = s.BusinessName
 	d.LogoHeight = s.LogoHeight
 	d.LogoOpacity = s.LogoOpacity
-	d.LogoURL = absoluteAssetURL(s.LogoURL, baseURL)
+	d.LogoURL = AbsoluteAssetURL(s.LogoURL, baseURL)
 	d.BannerOpacity = s.BannerOpacity
-	d.BannerURL = absoluteAssetURL(s.BannerURL, baseURL)
+	d.BannerURL = AbsoluteAssetURL(s.BannerURL, baseURL)
 }
 
-// absoluteAssetURL joins a relative served path onto the public base URL,
+// AbsoluteAssetURL joins a relative served path onto the public base URL,
 // leaving absolute or empty values untouched.
-func absoluteAssetURL(path, baseURL string) string {
+func AbsoluteAssetURL(path, baseURL string) string {
 	if !strings.HasPrefix(path, "/") {
 		return path
 	}

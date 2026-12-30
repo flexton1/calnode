@@ -150,6 +150,8 @@
   "email_acceptance_lead": "Krótka wiadomość: Twoja rezerwacja nie jest jeszcze potwierdzona.",
   "email_acceptance_ask_invite": "Zaakceptuj zaproszenie w kalendarzu lub potwierdź poniżej.",
   "email_acceptance_ask_button": "Potwierdź poniżej.",
+  "email_open_calendar_event": "Otwórz wydarzenie w kalendarzu",
+  "email_acceptance_preview": "To jest podgląd. Przyciski są nieaktywne.",
   "email_acceptance_cancel_notice": "Jeśli nie otrzymamy odpowiedzi, rezerwacja zostanie automatycznie anulowana.",
   "acceptance_cancel_reason": "Zaproszenie nie zostało zaakceptowane na czas.",
   "accept_booking": "Tak, będę",

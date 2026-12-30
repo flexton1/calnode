@@ -369,6 +369,16 @@ func (s *Service) InvitesGuests(ctx context.Context, userID string) bool {
 	return false
 }
 
+// InviteResponseProvider names the destination provider that can read invite replies.
+// It uses the saved connection so previews do not need to call the calendar API.
+func (s *Service) InviteResponseProvider(ctx context.Context, userID string) string {
+	p := s.providerForDestination(ctx, userID)
+	if _, ok := p.(GuestInviteReader); ok && p.InvitesGuests() {
+		return p.Name()
+	}
+	return ""
+}
+
 // FreeBusy unions the user's busy intervals across every configured provider. The
 // providers are queried concurrently: a host with Google and Microsoft both connected
 // used to wait for one round-trip after the other, which counts twice against the

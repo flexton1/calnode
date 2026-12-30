@@ -101,3 +101,76 @@ func TestEventTypeHosts_rejectsArchived(t *testing.T) {
 		t.Errorf("archived host: got %d; want 400 — %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPatchEventType_updatesRoutingAndHostsAtomically(t *testing.T) {
+	h, database, key, ownerID := setupWorkspaceWithDB(t)
+	if _, err := database.Exec(`INSERT INTO users (id,email,name,iana_timezone,is_admin,archived_at)
+		VALUES ('archived', 'archived@example.com', 'Archived', 'UTC', 0, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	slug, id := seedEventTypeHTTP(t, h, key)
+	patch := func(fromSlug, body string) *httptest.ResponseRecorder {
+		req := authReq(http.MethodPatch, "/v1/event-types/"+fromSlug, body, key)
+		req.SetPathValue("slug", fromSlug)
+		rec := httptest.NewRecorder()
+		h.RequireAuth(h.PatchEventType)(rec, req)
+		return rec
+	}
+
+	for _, invalidHosts := range []string{
+		`[]`,
+		fmt.Sprintf(`[{"user_id":%q,"role":"required"}]`, ownerID),
+		`[{"user_id":"archived","role":"rotation"}]`,
+	} {
+		rec := patch(slug, fmt.Sprintf(`{"slug":"renamed","routing_mode":"round_robin","msg_acceptance":"Remember to RSVP","hosts":%s}`, invalidHosts))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid host patch %s: %d — %s", invalidHosts, rec.Code, rec.Body.String())
+		}
+		var storedSlug, routing, note string
+		if err := database.QueryRow(`SELECT slug, routing_mode, COALESCE(msg_acceptance, '') FROM event_types WHERE id = ?`, id).
+			Scan(&storedSlug, &routing, &note); err != nil {
+			t.Fatal(err)
+		}
+		if storedSlug != slug || routing != "fixed" || note != "" {
+			t.Fatalf("failed host replacement changed the event type: %q %q %q", storedSlug, routing, note)
+		}
+		items := getHosts(t, h, slug, key).Items
+		if len(items) != 1 || items[0].UserID != ownerID || items[0].Role != "required" {
+			t.Fatalf("failed patch changed original hosts: %+v", items)
+		}
+	}
+
+	valid := fmt.Sprintf(`{"slug":"renamed","routing_mode":"round_robin","msg_acceptance":"Remember to RSVP","hosts":[{"user_id":%q,"role":"rotation","priority":2}]}`, ownerID)
+	if rec := patch(slug, valid); rec.Code != http.StatusOK {
+		t.Fatalf("valid host patch: %d — %s", rec.Code, rec.Body.String())
+	}
+	items := getHosts(t, h, "renamed", key).Items
+	if len(items) != 1 || items[0].UserID != ownerID || items[0].Role != "rotation" || items[0].Priority != 2 {
+		t.Fatalf("saved hosts: %+v", items)
+	}
+	var routing, note string
+	if err := database.QueryRow(`SELECT routing_mode, msg_acceptance FROM event_types WHERE id = ? AND slug = 'renamed'`, id).
+		Scan(&routing, &note); err != nil {
+		t.Fatal(err)
+	}
+	if routing != "round_robin" || note != "Remember to RSVP" {
+		t.Fatalf("saved routing and note = %q, %q", routing, note)
+	}
+
+	// A host-only patch must use the current routing mode. Standalone REST PUT
+	// keeps its original contract for clients that change the two separately.
+	requiredHost := fmt.Sprintf(`{"hosts":[{"user_id":%q,"role":"required"}]}`, ownerID)
+	if rec := patch("renamed", requiredHost); rec.Code != http.StatusBadRequest {
+		t.Fatalf("incompatible host-only patch: %d — %s", rec.Code, rec.Body.String())
+	}
+	if rec := putHosts(t, h, "renamed", key, requiredHost); rec.Code != http.StatusOK {
+		t.Fatalf("standalone host PUT: %d — %s", rec.Code, rec.Body.String())
+	}
+	if rec := patch("renamed", `{"msg_acceptance":"Updated RSVP note"}`); rec.Code != http.StatusOK {
+		t.Fatalf("unrelated patch to legacy configuration: %d — %s", rec.Code, rec.Body.String())
+	}
+	items = getHosts(t, h, "renamed", key).Items
+	if len(items) != 1 || items[0].Role != "required" {
+		t.Fatalf("unrelated patch changed host roles: %+v", items)
+	}
+}

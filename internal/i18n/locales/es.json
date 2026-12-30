@@ -154,6 +154,8 @@
   "email_acceptance_lead": "Solo un mensaje rápido: aún no has confirmado tu reserva.",
   "email_acceptance_ask_invite": "¿Puedes aceptar la invitación del calendario o confirmar aquí abajo?",
   "email_acceptance_ask_button": "¿Puedes confirmar aquí abajo?",
+  "email_open_calendar_event": "Abrir evento del calendario",
+  "email_acceptance_preview": "Esta es una vista previa. Los botones están desactivados.",
   "email_acceptance_cancel_notice": "Si no tenemos noticias tuyas, la reserva se cancelará automáticamente.",
   "acceptance_cancel_reason": "La invitación no se aceptó a tiempo.",
   "accept_booking": "Sí, asistiré",

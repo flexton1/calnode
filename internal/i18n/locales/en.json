@@ -151,6 +151,8 @@
   "email_acceptance_lead": "Just a quick message: you haven't confirmed your booking yet.",
   "email_acceptance_ask_invite": "Can you please accept the calendar invite, or confirm below?",
   "email_acceptance_ask_button": "Can you please confirm below?",
+  "email_open_calendar_event": "Open calendar event",
+  "email_acceptance_preview": "This is a preview. The buttons are inactive.",
   "email_acceptance_cancel_notice": "If we don't hear from you, the booking will be cancelled automatically.",
   "acceptance_cancel_reason": "The invite was not accepted in time.",
   "accept_booking": "Yes, I'll be there",

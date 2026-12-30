@@ -155,6 +155,8 @@
   "email_acceptance_lead": "Короткое сообщение: вы ещё не подтвердили запись.",
   "email_acceptance_ask_invite": "Примите, пожалуйста, приглашение в календаре или подтвердите ниже.",
   "email_acceptance_ask_button": "Подтвердите, пожалуйста, ниже.",
+  "email_open_calendar_event": "Открыть событие в календаре",
+  "email_acceptance_preview": "Это предварительный просмотр. Кнопки неактивны.",
   "email_acceptance_cancel_notice": "Если вы не ответите, запись отменится автоматически.",
   "acceptance_cancel_reason": "Приглашение не было принято вовремя.",
   "accept_booking": "Да, я приду",

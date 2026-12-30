@@ -150,6 +150,8 @@
   "email_acceptance_lead": "Nur eine kurze Nachricht: Sie haben Ihre Buchung noch nicht bestätigt.",
   "email_acceptance_ask_invite": "Bitte nehmen Sie die Kalendereinladung an oder bestätigen Sie unten.",
   "email_acceptance_ask_button": "Bitte bestätigen Sie unten.",
+  "email_open_calendar_event": "Kalendertermin öffnen",
+  "email_acceptance_preview": "Dies ist eine Vorschau. Die Schaltflächen sind inaktiv.",
   "email_acceptance_cancel_notice": "Wenn wir nichts von Ihnen hören, wird die Buchung automatisch storniert.",
   "acceptance_cancel_reason": "Die Einladung wurde nicht rechtzeitig angenommen.",
   "accept_booking": "Ja, ich bin dabei",

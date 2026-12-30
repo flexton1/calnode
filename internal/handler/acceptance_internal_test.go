@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,8 +24,11 @@ import (
 // answeringProvider is inviteProvider plus a readable guest answer, as Google has.
 type answeringProvider struct {
 	*inviteProvider
-	answer    string            // for every event
-	byHost    map[string]string // overrides answer per host
+	provider  string
+	answer    string
+	byHost    map[string]calendar.GuestInvite
+	title     string
+	eventURL  string
 	err       error
 	cancelled []string
 	asked     []string
@@ -31,19 +36,26 @@ type answeringProvider struct {
 	onAsk     func() // runs while the calendar is being asked
 }
 
-func (p *answeringProvider) GuestResponse(ctx context.Context, userID, _, eventID, guest string) (string, error) {
+func (p *answeringProvider) Name() string {
+	if p.provider != "" {
+		return p.provider
+	}
+	return p.inviteProvider.Name()
+}
+
+func (p *answeringProvider) GuestInvite(ctx context.Context, userID, _, _, guest string) (calendar.GuestInvite, error) {
 	p.asked = append(p.asked, guest)
 	if p.onAsk != nil {
 		p.onAsk()
 	}
 	if p.hang {
 		<-ctx.Done()
-		return "", ctx.Err()
+		return calendar.GuestInvite{}, ctx.Err()
 	}
-	if a, ok := p.byHost[userID]; ok {
-		return a, p.err
+	if invite, ok := p.byHost[userID]; ok {
+		return invite, p.err
 	}
-	return p.answer, p.err
+	return calendar.GuestInvite{Response: p.answer, Title: p.title, EventURL: p.eventURL}, p.err
 }
 
 func (p *answeringProvider) CancelEvent(_ context.Context, _, _, eventID string) error {
@@ -234,6 +246,54 @@ func TestAcceptance_acceptedInCalendarStops(t *testing.T) {
 	}
 }
 
+func TestAcceptance_nudgeShowsExistingEventAndWorkingConfirmation(t *testing.T) {
+	f := newAcceptanceFixture(t, booking.InviteByCalendar,
+		`{"acceptance_enabled":true,"acceptance_daytime_only":false,"location_type":"in_person","location_value":"Main office"}`)
+	f.h.SetPublicBaseURL("https://public.team.example/")
+	f.guest.title = "Strategy call with Guest"
+	f.guest.eventURL = "https://calendar.google.com/calendar/event?eid=unique-event"
+	avatarPath := f.uploadHostAvatar()
+	if _, err := f.h.db.Exec(`UPDATE server_settings SET logo_url = '/branding/logo?v=123', banner_url = '/branding/banner?v=456' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+
+	f.step()
+	m := f.wantBookerMail(1)[0]
+	for _, want := range []string{f.guest.title, f.guest.eventURL, "Jeroen Host", "Main office", "UTC"} {
+		if !strings.Contains(m.Text, want) || !strings.Contains(m.HTML, want) {
+			t.Errorf("nudge missing %q in text or HTML", want)
+		}
+	}
+	for _, want := range []string{
+		`src="https://public.team.example` + avatarPath + `"`,
+		`src="https://public.team.example/branding/logo?v=123"`,
+		`src="https://public.team.example/branding/banner?v=456"`,
+		`href="` + f.guest.eventURL + `"`,
+	} {
+		if !strings.Contains(m.HTML, want) {
+			t.Errorf("nudge HTML missing %s", want)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, avatarPath, nil)
+	req.SetPathValue("userID", strings.TrimPrefix(avatarPath, "/avatars/"))
+	photo := httptest.NewRecorder()
+	f.h.ServeAvatar(photo, req)
+	if photo.Code != http.StatusOK || photo.Header().Get("Content-Type") != "image/jpeg" {
+		t.Errorf("avatar route returned %d with content type %q", photo.Code, photo.Header().Get("Content-Type"))
+	}
+	_, after, found := strings.Cut(m.Text, "https://public.team.example/manage/")
+	token, _, _ := strings.Cut(after, "\n")
+	if !found || !strings.Contains(f.managePage(token), `id="accept-btn"`) {
+		t.Fatal("confirmation link did not open this booking's acceptance page")
+	}
+	if rec := f.accept(token); rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d — %s", rec.Code, rec.Body.String())
+	}
+	f.step()
+	f.wantBookerMail(1)
+	f.wantEnded()
+}
+
 func TestAcceptance_offByDefault(t *testing.T) {
 	f := newAcceptanceFixture(t, booking.InviteByCalendar, `{}`)
 	f.wantEnded()
@@ -347,7 +407,9 @@ func TestAcceptance_scheduleShortenedMidway(t *testing.T) {
 func TestAcceptance_unreadableOffersOnlyTheButton(t *testing.T) {
 	f := newAcceptanceFixture(t, booking.InviteByNone, acceptanceOn)
 	f.step()
-	if m := f.wantBookerMail(1)[0]; strings.Contains(m.Text, "calendar invite") || !strings.Contains(m.Text, "Yes, I'll be there") {
+	if m := f.wantBookerMail(1)[0]; strings.Contains(m.Text, "calendar invite") ||
+		strings.Contains(m.HTML, "Open calendar event") || !strings.Contains(m.Text, "Yes, I'll be there") ||
+		!strings.Contains(m.Text, "https://book.team.example/manage/") {
 		t.Errorf("nudge:\n%s", m.Text)
 	}
 }
@@ -503,22 +565,49 @@ func TestAcceptance_calnodeInviteWithTracking(t *testing.T) {
 	f.wantStatus("cancelled")
 }
 
-// Each host of a group booking sends an invite; accepting any one is enough, and an outage
-// at one host leaves the question open.
-func TestAcceptance_groupHosts(t *testing.T) {
-	f := newAcceptanceFixture(t, booking.InviteByCalendar, acceptanceOn)
+func (f *acceptanceFixture) addGroupHost() {
+	f.t.Helper()
 	if _, err := f.h.db.Exec(`INSERT INTO users (id, email, name, iana_timezone, is_admin, created_at)
 		VALUES ('host-2', 'two@host.example', 'Two', 'UTC', 0, '2026-01-01T00:00:00Z')`); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
 	if _, err := f.h.db.Exec(`INSERT INTO booking_hosts (id, booking_id, user_id, is_primary, external_event_id, external_provider)
 		VALUES ('bh-2', ?, 'host-2', 0, 'evt-2', 'google')`, f.bookingID); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	f.guest.byHost = map[string]string{"host-2": calendar.GuestAccepted}
+}
+
+// Each host of a group booking sends an invite. Accepting any one is enough.
+func TestAcceptance_groupHosts(t *testing.T) {
+	f := newAcceptanceFixture(t, booking.InviteByCalendar, acceptanceOn)
+	f.addGroupHost()
+	f.guest.byHost = map[string]calendar.GuestInvite{"host-2": {Response: calendar.GuestAccepted}}
 	f.step()
 	f.wantBookerMail(0)
 	f.wantEnded()
+}
+
+func TestAcceptance_groupReminderUsesAvailableInviteLink(t *testing.T) {
+	f := newAcceptanceFixture(t, booking.InviteByCalendar, acceptanceOn)
+	f.addGroupHost()
+	f.guest.answer = calendar.GuestTentative
+	f.guest.title = "Event without guest link"
+	linked := calendar.GuestInvite{
+		Response: calendar.GuestNeedsAction,
+		Title:    "Strategy call on Google Calendar",
+		EventURL: "https://calendar.google.com/calendar/event?eid=group-event",
+	}
+	f.guest.byHost = map[string]calendar.GuestInvite{"host-2": linked}
+	f.step()
+
+	m := f.wantBookerMail(1)[0]
+	if !strings.Contains(m.Text, linked.Title) || !strings.Contains(m.Text, linked.EventURL) ||
+		!strings.Contains(m.Text, "Jeroen Host, Two") || strings.Contains(m.Text, f.guest.title) {
+		t.Errorf("nudge missing the matched calendar title and link:\n%s", m.Text)
+	}
+	if got := f.rsvpStatus(t, f.bookingID); got != calendar.GuestTentative {
+		t.Errorf("RSVP status = %q, want tentative", got)
+	}
 }
 
 func TestAcceptance_rescheduleAsksAgain(t *testing.T) {
@@ -629,22 +718,126 @@ func TestAcceptance_webhook(t *testing.T) {
 	}
 }
 
-func TestAcceptance_testEmailShowsTheButton(t *testing.T) {
+func TestAcceptance_testEmailPreviewsTheEventAndActions(t *testing.T) {
+	f := newAcceptanceFixture(t, booking.InviteByCalendar, `{"msg_acceptance":"Please RSVP","subj_acceptance":"Confirming your call"}`)
+	avatarPath := f.uploadHostAvatar()
+	last := f.sendAcceptancePreview()
+	if last.Subject != "[TEST] Confirming your call" || len(last.To) != 1 || last.To[0] != inviteHostEmail {
+		t.Fatalf("unexpected preview envelope: %q to %v", last.Subject, last.To)
+	}
+	for _, want := range []string{"This is a preview.", "Intro with Alex Johnson", "Jeroen Host", "Please RSVP", "Yes, I", "Open calendar event"} {
+		if !strings.Contains(last.Text, want) || !strings.Contains(last.HTML, want) {
+			t.Errorf("test email missing %q", want)
+		}
+	}
+	if !strings.Contains(last.HTML, `src="https://book.team.example`+avatarPath+`"`) {
+		t.Error("test email missing the host photo")
+	}
+	if strings.Contains(last.HTML, "href=") || strings.Contains(last.Text, "/manage/") {
+		t.Error("test email links to a real or nonexistent booking")
+	}
+}
+
+func TestAcceptance_testEmailFollowsInviteDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, delivery, provider string
+		trackMail, askCalendar   bool
+	}{
+		{name: "Outlook", delivery: booking.InviteByCalendar, provider: "microsoft", askCalendar: true},
+		{name: "No calendar", delivery: booking.InviteByCalendar},
+		{name: "Calnode RSVP", delivery: booking.InviteByCalnode, trackMail: true, askCalendar: true},
+		{name: "Integration", delivery: booking.InviteByNone, provider: "google"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAcceptanceFixture(t, tc.delivery, `{}`)
+			if _, err := f.h.db.Exec(`UPDATE calendar_connections SET provider = COALESCE(NULLIF(?, ''), provider), is_destination = ?`, tc.provider, tc.provider != ""); err != nil {
+				t.Fatal(err)
+			}
+			if tc.provider == "microsoft" {
+				f.h.getCal().Register(&answeringProvider{inviteProvider: f.cal, provider: tc.provider})
+			}
+			if tc.trackMail {
+				if _, err := f.h.db.Exec(`UPDATE server_settings SET rsvp_address = ?, resend_webhook_secret_enc = 'configured', resend_api_key_enc = 'configured' WHERE id = 1`, rsvpInbox); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := f.sendAcceptancePreview()
+			if strings.Contains(m.Text, "accept the calendar invite") != tc.askCalendar ||
+				strings.Contains(m.HTML, "Open calendar event") {
+				t.Errorf("preview has the wrong actions for %s:\n%s", tc.name, m.Text)
+			}
+		})
+	}
+}
+
+func TestAcceptance_testEmailUsesConfiguredHostAndLocale(t *testing.T) {
 	f := newAcceptanceFixture(t, booking.InviteByCalendar, `{}`)
+	f.addGroupHost()
+	if _, err := f.h.db.Exec(`UPDATE event_types SET routing_mode = 'round_robin' WHERE slug = 'intro'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.h.db.Exec(`INSERT INTO event_type_hosts (id, event_type_id, user_id, role, priority)
+		SELECT 'preview-host', id, 'host-2', 'rotation', 0 FROM event_types WHERE slug = 'intro'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.h.db.Exec(`UPDATE server_settings SET fallback_locale = 'es' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	m := f.sendAcceptancePreview()
+	if !strings.Contains(m.Text, "vista previa") || !strings.Contains(m.Text, "Two") ||
+		strings.Contains(m.Text, "Jeroen Host") || !strings.Contains(m.HTML, `lang="es"`) {
+		t.Errorf("preview missing the assigned host or the configured language:\n%s", m.Text)
+	}
+}
+
+func (f *acceptanceFixture) sendAcceptancePreview() *mailer.Message {
+	f.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/v1/event-types/intro/test-email", strings.NewReader(`{"type":"acceptance"}`))
 	req.Header.Set("X-API-Key", f.apiKey)
 	req.SetPathValue("slug", "intro")
 	rec := httptest.NewRecorder()
 	f.h.RequireAuth(f.h.SendTestEmail)(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("test email: %d — %s", rec.Code, rec.Body.String())
+		f.t.Fatalf("test email: %d — %s", rec.Code, rec.Body.String())
 	}
 	f.mail.mu.Lock()
 	defer f.mail.mu.Unlock()
-	last := f.mail.msgs[len(f.mail.msgs)-1]
-	if !strings.HasPrefix(last.Subject, "[TEST]") || !strings.Contains(last.HTML, "/manage/preview-test") {
-		t.Errorf("test email %q has no confirm button", last.Subject)
+	for i := len(f.mail.msgs) - 1; i >= 0; i-- {
+		if msg := f.mail.msgs[i]; strings.HasPrefix(msg.Subject, "[TEST]") {
+			return &msg
+		}
 	}
+	f.t.Fatal("test email missing from capture")
+	return nil
+}
+
+func (f *acceptanceFixture) uploadHostAvatar() string {
+	f.t.Helper()
+	f.h.SetDataDir(f.t.TempDir())
+	var body bytes.Buffer
+	upload := multipart.NewWriter(&body)
+	part, err := upload.CreateFormFile("avatar", "profile.png")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := part.Write(pngOfSize(f.t, 28, 28)); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := upload.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/users/me/avatar", &body)
+	req.Header.Set("X-API-Key", f.apiKey)
+	req.Header.Set("Content-Type", upload.FormDataContentType())
+	rec := httptest.NewRecorder()
+	f.h.RequireAuth(f.h.UploadAvatar)(rec, req)
+	var reply struct {
+		URL string `json:"avatar_url"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.URL == "" {
+		f.t.Fatalf("avatar upload: %d — %s", rec.Code, rec.Body.String())
+	}
+	return reply.URL
 }
 
 // With no email there was no warning, so there is no cancellation.

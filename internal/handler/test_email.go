@@ -1,20 +1,21 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/calnode/calnode/internal/booking"
+	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 )
 
 // SendTestEmail handles POST /v1/event-types/{slug}/test-email.
 // It sends a sample email to the caller so they can preview how the custom message
-// looks inside the real email template. When an admin previews someone else's event
-// type, the sample still names the event type's owner as the host (that is what a
-// booker would see), but it goes to the admin who asked for it, never to the owner.
+// looks inside the real email template. The recipient is always the signed-in caller.
 func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 	user, _ := userFromContext(r.Context())
 	slug := r.PathValue("slug")
@@ -38,23 +39,24 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 
 	// Load the event type, its owner and its custom messages (verifies the caller may
 	// edit it first).
-	var ownerID, ownerName, ownerEmail, etName string
+	var etID, etName, routingMode, inviteDelivery, ownerEmail string
+	var owner hostDisplay
 	var durationMinutes int
 	var locVal, msgConf, msgCancel, msgResched, msgRemind sql.NullString
 	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept sql.NullString
 	err := h.db.QueryRowContext(r.Context(), `
-		SELECT et.user_id, u.name, u.email,
-		       et.name, et.duration_minutes, et.location_value,
+		SELECT u.id, u.name, u.email, COALESCE(u.avatar_url, ''),
+		       et.id, et.name, et.duration_minutes, et.location_value, et.routing_mode, et.invite_delivery,
 		       et.msg_confirmation, et.msg_cancellation, et.msg_reschedule, et.msg_reminder,
 		       et.subj_confirmation, et.subj_cancellation, et.subj_reschedule, et.subj_reminder,
 		       et.msg_acceptance, et.subj_acceptance
 		FROM event_types et
 		JOIN users u ON u.id = et.user_id
 		WHERE et.slug = ?`, slug).
-		Scan(&ownerID, &ownerName, &ownerEmail, &etName, &durationMinutes, &locVal,
+		Scan(&owner.ID, &owner.Name, &ownerEmail, &owner.AvatarURL, &etID, &etName, &durationMinutes, &locVal, &routingMode, &inviteDelivery,
 			&msgConf, &msgCancel, &msgResched, &msgRemind,
 			&subjConf, &subjCancel, &subjResched, &subjRemind, &msgAccept, &subjAccept)
-	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, ownerID)) {
+	if err == sql.ErrNoRows || (err == nil && !canManageEventType(user, owner.ID)) {
 		h.writeError(w, http.StatusNotFound, "event type not found")
 		return
 	}
@@ -97,7 +99,7 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		BookingID:         "preview-test",
 		EventTypeName:     etName,
 		EventTypeSlug:     slug,
-		HostName:          ownerName,
+		HostName:          owner.Name,
 		HostEmail:         ownerEmail,
 		OrganizerName:     "Alex Johnson",
 		OrganizerEmail:    user.Email, // send to host so they can review it
@@ -110,13 +112,13 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		BaseURL:           h.publicURL(),
 		CustomNote:        customNote,
 		SubjectOverride:   customSubject,
-		AcceptInInvite:    true,
 	}
+	brand := h.loadBranding(r.Context())
 	if req.Type == "acceptance" {
-		// This email is about its button, so the sample shows one; there is no booking behind it.
-		d.ManageURL = h.publicURL() + "/manage/preview-test"
+		d.Locale = i18n.Get(brand.FallbackLocale)
+		h.prepareAcceptancePreview(r.Context(), &d, etID, routingMode, inviteDelivery, owner)
 	}
-	h.applyBranding(r.Context(), &d)
+	brand.ApplyTo(&d, d.BaseURL)
 
 	subject, body, html, _ := mailer.RenderBody(req.Type, d)
 	if strings.HasPrefix(body, "(template render error:") {
@@ -139,4 +141,36 @@ func (h *Handler) SendTestEmail(w http.ResponseWriter, r *http.Request) {
 		"sent": true,
 		"to":   user.Email,
 	})
+}
+
+func (h *Handler) prepareAcceptancePreview(ctx context.Context, d *mailer.BookingData, eventTypeID, routingMode, inviteDelivery string, owner hostDisplay) {
+	d.AcceptancePreview = true
+	hosts := h.displayHosts(ctx, eventTypeID, routingMode)
+	if len(hosts) == 0 {
+		hosts = []hostDisplay{owner}
+	} else if routingMode != "collective" {
+		hosts = hosts[:1] // one representative of the rotation, or the fixed host
+	}
+	for _, host := range hosts {
+		d.AcceptanceHosts = append(d.AcceptanceHosts, host.emailHost(d.BaseURL))
+	}
+
+	switch inviteDelivery {
+	case booking.InviteByCalnode:
+		d.AcceptInInvite = h.rsvpAddress(ctx) != ""
+	case booking.InviteByCalendar:
+		gc := h.getCal()
+		if gc == nil {
+			return
+		}
+		for _, host := range hosts {
+			if provider := gc.InviteResponseProvider(ctx, host.ID); provider != "" {
+				d.AcceptInInvite = true
+				d.PreviewCalendarLink = d.PreviewCalendarLink || provider == "google"
+			}
+		}
+		if d.AcceptInInvite {
+			d.CalendarEventTitle = d.Tf("calendar_event_summary", d.EventTypeName, d.OrganizerName)
+		}
+	}
 }

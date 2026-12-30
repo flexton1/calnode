@@ -13,7 +13,10 @@ export default defineConfig({
 	plugins: [tailwindcss(), svelte()],
 	resolve: {
 		alias: {
-			$lib: fileURLToPath(new URL('./src/lib', import.meta.url))
+			$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
+			'$app/navigation': fileURLToPath(new URL('./src/test-sveltekit.ts', import.meta.url)),
+			'$app/paths': fileURLToPath(new URL('./src/test-sveltekit.ts', import.meta.url)),
+			'$app/stores': fileURLToPath(new URL('./src/test-sveltekit.ts', import.meta.url))
 		}
 	},
 	test: {

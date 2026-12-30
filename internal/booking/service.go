@@ -303,10 +303,9 @@ func (s *Service) CancelByID(ctx context.Context, id, reason string) error {
 }
 
 // CancelUnaccepted cancels a booking whose booker never accepted the invite, and reports
-// whether it did. It does nothing when the booking was accepted, cancelled or moved from
-// startAt since the caller looked: the conditions and the write share one transaction, so an
-// acceptance that arrives meanwhile always wins.
-func (s *Service) CancelUnaccepted(ctx context.Context, id string, startAt time.Time, reason string) (bool, error) {
+// whether it did. The booking must still have the start time and host of the checked invite
+// and have no payment. The conditions and the write share one transaction.
+func (s *Service) CancelUnaccepted(ctx context.Context, id, hostID string, startAt time.Time, reason string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("booking: cancel unaccepted: begin: %w", err)
@@ -317,7 +316,8 @@ func (s *Service) CancelUnaccepted(ctx context.Context, id string, startAt time.
 	if err != nil {
 		return false, err
 	}
-	if b.Status != "confirmed" || !b.StartAt.Equal(startAt) {
+	hasPayment := b.PaymentStatus != "" && b.PaymentStatus != "none"
+	if b.Status != "confirmed" || b.HostID != hostID || !b.StartAt.Equal(startAt) || hasPayment {
 		return false, nil
 	}
 	res, err := tx.ExecContext(ctx, `

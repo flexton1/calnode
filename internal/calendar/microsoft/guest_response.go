@@ -11,33 +11,35 @@ import (
 	"github.com/calnode/calnode/internal/calendar"
 )
 
-// GuestResponse implements calendar.GuestResponder by reading the event's attendee list.
+// GuestInvite implements calendar.GuestInviteReader by reading the existing event and its
+// attendee list. Graph's webLink points to the host's mailbox item, so it is not sent to guests.
 // calendarID is unused for the same reason as in UpdateEvent.
-func (c *Client) GuestResponse(ctx context.Context, userID, calendarID, eventID, guestEmail string) (string, error) {
+func (c *Client) GuestInvite(ctx context.Context, userID, calendarID, eventID, guestEmail string) (calendar.GuestInvite, error) {
 	hc, err := c.httpClient(ctx, userID, -1, 1)
 	if err != nil || hc == nil {
-		return "", err
+		return calendar.GuestInvite{}, err
 	}
-	apiURL := c.apiBase + "/me/events/" + url.PathEscape(eventID) + "?$select=attendees,isCancelled"
+	apiURL := c.apiBase + "/me/events/" + url.PathEscape(eventID) + "?$select=attendees,isCancelled,subject"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("microsoft: guest response request: %w", err)
+		return calendar.GuestInvite{}, fmt.Errorf("microsoft: guest invite request: %w", err)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("microsoft: guest response call: %w", err)
+		return calendar.GuestInvite{}, fmt.Errorf("microsoft: guest invite call: %w", err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return "", nil
+		return calendar.GuestInvite{}, nil
 	default:
-		return "", fmt.Errorf("microsoft: guest response status %d: %s", resp.StatusCode, graphErrBody(resp))
+		return calendar.GuestInvite{}, fmt.Errorf("microsoft: guest invite status %d: %s", resp.StatusCode, graphErrBody(resp))
 	}
 
 	var ev struct {
-		IsCancelled bool `json:"isCancelled"`
+		IsCancelled bool   `json:"isCancelled"`
+		Subject     string `json:"subject"`
 		Attendees   []struct {
 			Status struct {
 				Response string `json:"response"`
@@ -48,25 +50,27 @@ func (c *Client) GuestResponse(ctx context.Context, userID, calendarID, eventID,
 		} `json:"attendees"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&ev); err != nil {
-		return "", fmt.Errorf("microsoft: guest response decode: %w", err)
+		return calendar.GuestInvite{}, fmt.Errorf("microsoft: guest invite decode: %w", err)
 	}
 	if ev.IsCancelled {
-		return "", nil
+		return calendar.GuestInvite{}, nil
 	}
 	for _, a := range ev.Attendees {
 		if !strings.EqualFold(a.EmailAddress.Address, guestEmail) {
 			continue
 		}
+		invite := calendar.GuestInvite{Title: ev.Subject}
 		switch a.Status.Response {
 		case "accepted":
-			return calendar.GuestAccepted, nil
+			invite.Response = calendar.GuestAccepted
 		case "declined":
-			return calendar.GuestDeclined, nil
+			invite.Response = calendar.GuestDeclined
 		case "tentativelyAccepted":
-			return calendar.GuestTentative, nil
+			invite.Response = calendar.GuestTentative
 		case "none", "notResponded":
-			return calendar.GuestNeedsAction, nil
+			invite.Response = calendar.GuestNeedsAction
 		}
+		return invite, nil
 	}
-	return "", nil
+	return calendar.GuestInvite{}, nil
 }
