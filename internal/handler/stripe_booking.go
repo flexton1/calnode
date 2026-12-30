@@ -14,6 +14,11 @@ import (
 // Checkout session to expire between 30 minutes and 24 hours from creation.
 const checkoutHoldWindow = 31 * time.Minute
 
+const (
+	cancelPaymentUnavailable = "payments unavailable"
+	cancelCheckoutFailed     = "checkout failed"
+)
+
 // startBookingCheckout creates a payment session for a held (pending) booking, marks the
 // booking pending_payment, and returns the hosted checkout URL to redirect the booker to.
 func (h *Handler) startBookingCheckout(ctx context.Context, provider payments.Provider, bookingID string, priceCents int, currency, productName, slug, email string) (string, error) {

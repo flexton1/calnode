@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 // is the only thing that catches a missing/wrong @custom-variant.
 export default defineConfig({
 	plugins: [tailwindcss(), svelte()],
+	// Browser tests can mount Lucide icons immediately; prebundle before page load
+	// so Vite does not reload an already running Svelte test.
+	optimizeDeps: { include: ['@lucide/svelte'] },
 	resolve: {
 		alias: {
 			$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),

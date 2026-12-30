@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { base } from '$app/paths';
 	import { api, type EventType, type EventTypeHost, type TeamMember, type Team, type CalendarStatus, type ZoomStatus } from '$lib/api';
+	import { createCategoryOptions } from '$lib/event-type-categories.svelte';
 	import { currentUser } from '$lib/stores';
 	import { Button, buttonVariants } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -16,6 +17,7 @@
 	import { toast } from 'svelte-sonner';
 	import { saveOnCmdS } from '$lib/save-shortcut';
 	import QuestionsPanel from '$lib/components/event-types/QuestionsPanel.svelte';
+	import CategoryField from '$lib/components/event-types/category-field.svelte';
 	import AcceptancePanel, { acceptanceForm, acceptancePatch } from '$lib/components/event-types/AcceptancePanel.svelte';
 	import EmbedPanel from '$lib/components/event-types/EmbedPanel.svelte';
 	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
@@ -72,6 +74,8 @@
 	let etLoading = $state(true);
 	let etError = $state('');
 	let etSaving = $state(false);
+	const categories = createCategoryOptions();
+	const categoryName = $derived(categories.items?.find((category) => category.id === et?.category_id)?.name);
 
 	// Connected calendar (the owner's) — drives the meeting-link auto-generation hint.
 	// Only fetched when the viewer owns the event type: the status endpoints describe the
@@ -108,6 +112,7 @@
 	let form = $state({
 		display_order: 0,
 		name: '', slug: '', description: '', duration_minutes: 30, slot_interval_minutes: 30,
+		category: '',
 		is_active: true, visibility: 'public' as EventType['visibility'], show_taken_slots: false, show_next_available: false,
 		redirect_url: '', redirect_with_booking_id: false,
 		invite_delivery: 'calendar' as EventType['invite_delivery'],
@@ -378,6 +383,7 @@
 				name: et.name,
 				slug: et.slug,
 				description: et.description ?? '',
+				category: et.category_id ?? '',
 				duration_minutes: et.duration_minutes,
 				slot_interval_minutes: et.slot_interval_minutes,
 				is_active: et.is_active,
@@ -470,6 +476,7 @@
 				slug: form.slug.trim(),
 				name: form.name.trim(),
 				description: form.description.trim() || null,
+				...(form.category !== (et.category_id ?? '') ? { category_id: form.category || null } : {}),
 				duration_minutes: Number(form.duration_minutes),
 				slot_interval_minutes: Number(form.slot_interval_minutes),
 				is_active: form.is_active,
@@ -577,7 +584,13 @@
 		});
 	}
 
-	onMount(async () => {
+	onMount(() => {
+		void categories.load();
+		void initializeEditor();
+		return categories.cancel;
+	});
+
+	async function initializeEditor() {
 		await loadET();
 		// Editor-only data — skip for read-only hosts.
 		if (!et || et.can_edit === false) return;
@@ -592,7 +605,7 @@
 			loadMembers();
 			loadTeams();
 		}
-	});
+	}
 
 </script>
 
@@ -676,6 +689,7 @@
 <div class="rounded-lg border bg-card p-6">
 	<dl class="grid grid-cols-[140px_1fr] gap-x-4 gap-y-3 text-sm">
 		<dt class="text-muted-foreground">{$t('eventTypeEditor.readOnly.labels.name')}</dt><dd class="font-medium">{et.name}</dd>
+		{#if categoryName}<dt class="text-muted-foreground">{$t('eventCategories.field.label')}</dt><dd>{categoryName}</dd>{/if}
 		{#if et.description}<dt class="text-muted-foreground">{$t('eventTypeEditor.readOnly.labels.description')}</dt><dd class="whitespace-pre-line">{et.description}</dd>{/if}
 		<dt class="text-muted-foreground">{$t('eventTypeEditor.readOnly.labels.duration')}</dt><dd>{et.duration_minutes}{$t('eventTypeEditor.readOnly.durationSuffix')}</dd>
 		{#if et.slot_interval_minutes !== et.duration_minutes}
@@ -745,6 +759,7 @@
 				<Label for="et-desc">{$t('eventTypeEditor.general.description')}</Label>
 				<Textarea id="et-desc" bind:value={form.description} placeholder={$t('eventTypeEditor.general.descriptionPlaceholder')} rows={3} class="resize-y" />
 			</div>
+			<CategoryField bind:value={form.category} categories={categories.items} failed={categories.failed} retry={categories.load} />
 			<div class="space-y-1.5">
 				<p class="text-sm font-medium">{$t('eventTypeEditor.general.status')}</p>
 				<div class="flex items-center gap-2">

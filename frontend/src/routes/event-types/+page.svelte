@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { base } from '$app/paths';
 	import { api, type EventType } from '$lib/api';
+	import { createCategoryOptions } from '$lib/event-type-categories.svelte';
 	import { currentUser } from '$lib/stores';
 	import { t, tr } from '$lib/i18n';
 	import { Button, buttonVariants } from '$lib/components/ui/button';
@@ -9,14 +12,21 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
+	import HomeTabs from '$lib/components/home-tabs.svelte';
+	import CategoryField from '$lib/components/event-types/category-field.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { toast } from 'svelte-sonner';
 
 	let items: EventType[] = $state([]);
 	let loading = $state(true);
+	let loadFailed = $state(false);
+	let listRequest: AbortController | undefined;
 	let showCreate = $state(false);
 
-	let form = $state({ slug: '', name: '', description: '', duration_minutes: 30 });
+	const emptyForm = () => ({ slug: '', name: '', description: '', duration_minutes: 30, category: '' });
+	let form = $state(emptyForm());
+	const categories = createCategoryOptions();
+	const categoryNames = $derived(new Map(categories.items?.map(({ id, name }) => [id, name])));
 	let creating = $state(false);
 	let deleteOpen = $state(false);
 	let deleteSlug = $state('');
@@ -41,29 +51,55 @@
 	);
 
 	async function load() {
+		listRequest?.abort();
+		const request = new AbortController();
+		listRequest = request;
+		loadFailed = false;
 		try {
-			const res = await api.get<{ items: EventType[] }>(scope === 'all' && isAdmin ? '/v1/event-types?scope=all' : '/v1/event-types');
-			items = res.items;
-		} catch (e: any) {
-			toast.error(e.message || tr('eventTypes.toast.errors.load'));
+			const url = scope === 'all' && isAdmin ? '/v1/event-types?scope=all' : '/v1/event-types';
+			const result = await api.get<{ items: EventType[] }>(url, request.signal);
+			if (!request.signal.aborted) items = result.items;
+		} catch {
+			if (!request.signal.aborted) loadFailed = true;
 		} finally {
-			loading = false;
+			if (listRequest === request && !request.signal.aborted) {
+				listRequest = undefined;
+				loading = false;
+			}
 		}
 	}
 
-	onMount(load);
+	onMount(() => {
+		void load();
+		void categories.load();
+		return () => {
+			listRequest?.abort();
+			categories.cancel();
+		};
+	});
 
-	async function setScope(s: 'mine' | 'all') {
+	function setScope(s: 'mine' | 'all') {
 		if (scope === s) return;
 		scope = s;
-		await load();
+		reload();
+	}
+
+	function reload() {
+		loading = true;
+		void load();
+	}
+
+	function editorLink(slug: string) {
+		return base + '/event-types/' + slug;
 	}
 
 	function ownerLabel(et: EventType) {
 		return et.owned ? $t('eventTypes.owner.you') : et.owner_name || et.owner_email || $t('common.emDash');
 	}
 
-	async function create() {
+	async function create(event: SubmitEvent) {
+		event.preventDefault();
+		if (creating) return;
 		if (!form.slug || !form.name || !form.duration_minutes) {
 			toast.error(tr('eventTypes.toast.validation'));
 			return;
@@ -74,9 +110,10 @@
 				slug: form.slug,
 				name: form.name,
 				description: form.description || undefined,
+				category_id: form.category || null,
 				duration_minutes: Number(form.duration_minutes)
 			});
-			form = { slug: '', name: '', description: '', duration_minutes: 30 };
+			form = emptyForm();
 			showCreate = false;
 			await load();
 		} catch (e: any) {
@@ -151,9 +188,11 @@
 
 <svelte:head><title>{$t('eventTypes.headTitle')}</title></svelte:head>
 
-<div class="mb-8 flex items-center justify-between">
+<HomeTabs active="event-types" />
+
+<div class="mb-6 flex flex-wrap items-center justify-between gap-3">
 	<div>
-		<h1 class="text-2xl font-semibold tracking-tight">{$t('eventTypes.title')}</h1>
+		<h2 class="text-lg font-semibold tracking-tight">{$t('eventTypes.title')}</h2>
 		<p class="mt-1 text-sm text-muted-foreground">
 			{scope === 'all' ? $t('eventTypes.subtitle.all') : $t('eventTypes.subtitle.mine')}
 		</p>
@@ -163,10 +202,12 @@
 			<div class="inline-flex rounded-md border p-0.5">
 				<button
 					class="rounded px-3 py-1 text-sm font-medium transition-colors {scope === 'mine' ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+					aria-pressed={scope === 'mine'}
 					onclick={() => setScope('mine')}
 				>{$t('eventTypes.scope.mine')}</button>
 				<button
 					class="rounded px-3 py-1 text-sm font-medium transition-colors {scope === 'all' ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+					aria-pressed={scope === 'all'}
 					onclick={() => setScope('all')}
 				>{$t('eventTypes.scope.all')}</button>
 			</div>
@@ -178,9 +219,9 @@
 </div>
 
 {#if showCreate}
-	<div class="mb-6 rounded-lg border bg-card p-6">
+	<form class="mb-6 rounded-lg border bg-card p-6" onsubmit={create}>
 		<h2 class="mb-4 text-sm font-semibold">{$t('eventTypes.new.title')}</h2>
-		<div class="mb-4 grid grid-cols-2 gap-4">
+		<div class="mb-4 grid gap-4 sm:grid-cols-2">
 			<div class="space-y-1.5">
 				<Label for="et-name">{$t('eventTypes.new.name')}</Label>
 				<Input id="et-name" bind:value={form.name} placeholder={$t('eventTypes.new.namePlaceholder')} />
@@ -197,15 +238,21 @@
 				<Label for="et-desc">{$t('eventTypes.new.description')}</Label>
 				<Input id="et-desc" bind:value={form.description} placeholder={$t('eventTypes.new.descriptionPlaceholder')} />
 			</div>
+			<CategoryField bind:value={form.category} categories={categories.items} failed={categories.failed} retry={categories.load} />
 		</div>
-		<Button onclick={create} disabled={creating}>
+		<Button type="submit" disabled={creating}>
 			{creating ? $t('eventTypes.new.creating') : $t('eventTypes.new.create')}
 		</Button>
-	</div>
+	</form>
 {/if}
 
 {#if loading}
-	<p class="py-8 text-sm text-muted-foreground">{$t('common.loading')}</p>
+	<p class="py-8 text-sm text-muted-foreground" role="status">{$t('common.loading')}</p>
+{:else if loadFailed}
+	<div class="rounded-lg border bg-card p-6">
+		<p class="text-sm" role="alert">{$t('eventTypes.toast.errors.load')}</p>
+		<Button class="mt-3" variant="outline" onclick={reload}>{$t('eventCategories.retry')}</Button>
+	</div>
 {:else if items.length === 0}
 	<div class="rounded-lg border border-dashed bg-card p-12 text-center">
 		<p class="text-sm font-medium">{$t('eventTypes.empty.title')}</p>
@@ -221,7 +268,7 @@
 			<p class="text-sm text-muted-foreground">{$t('eventTypes.filter.none', { filter: filterEmptyWord })}</p>
 		</div>
 	{:else}
-	<div class="rounded-lg border bg-card overflow-hidden">
+	<div class="overflow-x-auto rounded-lg border bg-card">
 		<table class="w-full text-sm">
 			<thead>
 				<tr class="border-b">
@@ -234,16 +281,21 @@
 				</tr>
 			</thead>
 			<tbody class="divide-y">
-				{#each visible as et}
+				{#each visible as et (et.id)}
 					<tr class="transition-colors hover:bg-muted/30">
 						<td class="px-4 py-3">
 							<div class="flex items-center gap-2">
-								<span class="font-medium">{et.name}</span>
+								<a href={editorLink(et.slug)} class="font-medium underline-offset-4 hover:underline focus-visible:underline">
+									{et.name}
+								</a>
 								{#if et.owned === false && scope === 'mine'}
 									<Badge variant="secondary" class="text-[10px]">{$t('eventTypes.badge.youHost')}</Badge>
 								{/if}
 							</div>
 							<div class="text-xs text-muted-foreground">{et.slug}</div>
+							{#if et.category_id && categoryNames.has(et.category_id)}
+								<Badge variant="outline" class="mt-1 max-w-56 whitespace-normal break-words text-xs">{categoryNames.get(et.category_id)}</Badge>
+							{/if}
 						</td>
 						{#if scope === 'all'}<td class="px-4 py-3 text-muted-foreground">{ownerLabel(et)}</td>{/if}
 						<td class="px-4 py-3 text-muted-foreground">{$t('common.minutesShort', { n: et.duration_minutes })}</td>
@@ -270,7 +322,8 @@
 									<Tooltip.Root>
 										<Tooltip.Trigger
 											class={buttonVariants({ variant: 'ghost', size: 'icon' })}
-											onclick={() => window.location.href = '/admin/event-types/' + et.slug}
+											aria-label={$t('eventTypes.tooltip.settings')}
+											onclick={() => goto(editorLink(et.slug))}
 										>
 											<!-- Gear/Settings icon -->
 											<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>

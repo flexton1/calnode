@@ -21,6 +21,11 @@ export type User = {
 	notify_host_reschedule: boolean;
 };
 
+export type EventTypeCategory = {
+	id: string;
+	name: string;
+};
+
 export type EventType = {
 	/** Lower first on public person/team pages; ties sort by name, then slug. */
 	display_order: number;
@@ -28,6 +33,7 @@ export type EventType = {
 	id: string;
 	slug: string;
 	name: string;
+	category_id?: string | null;
 	description?: string;
 	duration_minutes: number;
 	// How often a booking can START, independent of how long it runs. Defaults to the
@@ -392,7 +398,7 @@ async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-	get: <T>(path: string) => apiFetch<T>(path),
+	get: <T>(path: string, signal?: AbortSignal) => apiFetch<T>(path, { signal }),
 
 	post: <T>(path: string, body?: unknown) =>
 		apiFetch<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),

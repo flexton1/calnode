@@ -25,6 +25,7 @@ type eventTypeJSON struct {
 	ID                  string  `json:"id"`
 	Slug                string  `json:"slug"`
 	Name                string  `json:"name"`
+	CategoryID          *string `json:"category_id"`
 	DisplayOrder        int     `json:"display_order"` // lower first on public directories; ties sort by name, then slug
 	Description         *string `json:"description"`
 	DurationMinutes     int     `json:"duration_minutes"`
@@ -156,7 +157,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
 		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar,
 		&et.AcceptanceEnabled, &nudges, &et.AcceptanceCancelAfter, &et.AcceptanceDaytimeOnly,
-		&msgAccept, &subjAccept,
+		&msgAccept, &subjAccept, &et.CategoryID,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -234,7 +235,7 @@ const etColumns = `id, slug, name, description,
 	price_cents, currency, invite_delivery, display_order,
 	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event,
 	acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
-	msg_acceptance, subj_acceptance`
+	msg_acceptance, subj_acceptance, category_id`
 
 // selectETCols fetches a single event type without the caller-relative columns.
 const selectETCols = "SELECT " + etColumns + " FROM event_types"
@@ -320,6 +321,7 @@ var validReminderHours = map[int]bool{1: true, 2: true, 4: true, 8: true, 12: tr
 type createEventTypeRequest struct {
 	Slug                string  `json:"slug" jsonschema:"URL slug such as intro-call; normalized to lowercase letters and digits joined by hyphens"`
 	Name                string  `json:"name"`
+	CategoryID          *string `json:"category_id,omitempty" jsonschema:"optional event type category ID; empty leaves the event type uncategorized"`
 	DisplayOrder        int     `json:"display_order,omitempty"`
 	Description         *string `json:"description,omitempty"`
 	DurationMinutes     int     `json:"duration_minutes"`
@@ -352,6 +354,9 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	if req.CategoryID != nil && *req.CategoryID == "" {
+		req.CategoryID = nil
 	}
 	if req.Slug == "" || req.Name == "" {
 		h.writeError(w, http.StatusBadRequest, "slug and name are required")
@@ -480,14 +485,18 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		   routing_mode, buffer_before_minutes, buffer_after_minutes,
 		   min_notice_minutes, max_future_days, max_active_bookings, show_taken_slots, show_next_available, invite_delivery,
 		   visibility, msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order,
-		   answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, category_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, user.ID, req.Slug, req.Name, req.Description,
 		req.DurationMinutes, slotInterval, locType, req.LocationValue, req.AllowPhoneCall != nil && *req.AllowPhoneCall,
 		routingMode, bufBefore, bufAfter, minNotice, maxFuture, maxActive, showTaken, showNext, inviteDelivery,
 		string(visibility), defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder,
-		answersInHostEmail, redirectURL, redirectWithID, answersInCalendar)
+		answersInHostEmail, redirectURL, redirectWithID, answersInCalendar, req.CategoryID)
 	if err != nil {
+		if req.CategoryID != nil && db.IsForeignKeyViolation(err) {
+			h.writeError(w, http.StatusBadRequest, "event type category not found")
+			return
+		}
 		if db.IsUniqueViolation(err) {
 			h.writeError(w, http.StatusConflict, "slug already in use")
 			return
@@ -592,6 +601,7 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 }
 
 type patchEventTypeRequest struct {
+	CategoryID            *string `json:"category_id,omitempty" jsonschema:"event type category ID. Use an empty string to clear it."`
 	Slug                  *string `json:"slug,omitempty" jsonschema:"new URL slug; may only be changed before the first booking"`
 	Name                  *string `json:"name,omitempty"`
 	DisplayOrder          *int    `json:"display_order,omitempty"`
@@ -646,7 +656,10 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 
-	var req patchEventTypeRequest
+	var req struct {
+		patchEventTypeRequest
+		CategoryIDChange json.RawMessage `json:"category_id"` // Omitted leaves the category unchanged, null clears it.
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
@@ -679,6 +692,14 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		args = append(args, val)
 	}
 
+	if req.CategoryIDChange != nil {
+		var categoryID string
+		if err := json.Unmarshal(req.CategoryIDChange, &categoryID); err != nil {
+			h.writeError(w, http.StatusBadRequest, "category_id must be a string or null")
+			return
+		}
+		set("category_id", nullableString(categoryID))
+	}
 	if req.Name != nil {
 		if *req.Name == "" {
 			h.writeError(w, http.StatusBadRequest, "name cannot be empty")
@@ -1081,6 +1102,10 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 			"UPDATE event_types SET "+strings.Join(setClauses, ", ")+" WHERE id = ?", // #nosec G202 -- setClauses is built by set()/the literal col list above; every column name is a hardcoded string, every value is bound via args...
 			args...)
 		if err != nil {
+			if req.CategoryIDChange != nil && db.IsForeignKeyViolation(err) {
+				h.writeError(w, http.StatusBadRequest, "event type category not found")
+				return
+			}
 			if db.IsUniqueViolation(err) {
 				h.writeError(w, http.StatusConflict, "slug already in use")
 				return

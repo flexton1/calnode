@@ -28,6 +28,7 @@ function mockEditor(mode: EventType['routing_mode'], hostItems: EventTypeHost[] 
 		if (path === '/v1/teams') return { items: [] } as T;
 		if (path === '/v1/calendar/status') return { connected: true, provider: 'google' } as T;
 		if (path === '/v1/zoom/status') return { connected: false } as T;
+		if (path === '/v1/event-type-categories') return { items: [{ id: 'csm', name: 'CSM Bookings' }] } as T;
 		throw new Error(`Unexpected GET ${path}`);
 	});
 	vi.mocked(api.patch).mockImplementation(async <T>(path: string, patch?: unknown): Promise<T> => {
@@ -85,6 +86,24 @@ test('saves acceptance settings while the assigned hosts are still loading', asy
 	response.resolve({ items: [host] });
 	await view.getByRole('button', { name: 'Hosts', exact: true }).click();
 	await expect.element(view.getByText(host.name, { exact: true })).toBeVisible();
+});
+
+test('assigns and clears an event type category in the general settings', async () => {
+	mockEditor('fixed', [{ ...host, role: 'required' }]);
+	const view = await render(EventTypeEditor);
+	const category = view.getByRole('combobox', { name: 'Category', exact: true });
+	const save = view.getByRole('button', { name: 'Save changes', exact: true });
+
+	await expect.element(category).toHaveValue('');
+	await category.selectOptions('csm');
+	await save.click();
+	await expect.poll(() => api.patch).toHaveBeenNthCalledWith(1, eventPath, expect.objectContaining({ category_id: 'csm' }));
+	await expect.element(save).toBeEnabled();
+	await expect.element(category).toHaveValue('csm');
+
+	await category.selectOptions('');
+	await save.click();
+	await expect.poll(() => api.patch).toHaveBeenNthCalledWith(2, eventPath, expect.objectContaining({ category_id: null }));
 });
 
 test('requires a host when the editor removes the last person in a rotation', async () => {

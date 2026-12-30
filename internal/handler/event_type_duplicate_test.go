@@ -604,6 +604,7 @@ func TestDuplicateEventType_handlesEveryEventTypeColumn(t *testing.T) {
 	// Copied by the INSERT … SELECT in DuplicateEventType.
 	copied := map[string]bool{
 		"user_id": true, "team_id": true, "name": true, "description": true,
+		"category_id":      true,
 		"duration_minutes": true, "slot_interval_minutes": true,
 		"location_type": true, "location_value": true, "allow_phone_call": true,
 		"routing_mode": true, "rr_strategy": true,

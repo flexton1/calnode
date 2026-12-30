@@ -1198,14 +1198,14 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		if provider == nil {
 			// The price gate requires Stripe at save time, but never strand a charge:
 			// release the hold and tell the booker payments are unavailable.
-			_ = h.bookingSvc.CancelByID(r.Context(), b.ID, "payments unavailable")
+			_ = h.bookingSvc.CancelByID(r.Context(), b.ID, cancelPaymentUnavailable)
 			h.writeError(w, http.StatusServiceUnavailable, "payments are temporarily unavailable")
 			return
 		}
 		checkoutURL, err := h.startBookingCheckout(r.Context(), provider, b.ID, et.PriceCents, et.Currency, et.Name, req.EventTypeSlug, req.Email)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "create booking: start checkout", "error", err, "booking_id", b.ID)
-			_ = h.bookingSvc.CancelByID(r.Context(), b.ID, "checkout failed")
+			_ = h.bookingSvc.CancelByID(r.Context(), b.ID, cancelCheckoutFailed)
 			h.writeError(w, http.StatusBadGateway, "could not start payment")
 			return
 		}

@@ -468,6 +468,10 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("DELETE /v1/settings/branding/banner", h.RequireAuth(h.DeleteBrandingBanner))
 
 	// Event types
+	mux.HandleFunc("GET /v1/event-type-categories", h.RequireAuth(h.ListEventTypeCategories))
+	mux.HandleFunc("POST /v1/event-type-categories", h.RequireAuth(h.CreateEventTypeCategory))
+	mux.HandleFunc("PATCH /v1/event-type-categories/{id}", h.RequireAuth(h.UpdateEventTypeCategory))
+	mux.HandleFunc("DELETE /v1/event-type-categories/{id}", h.RequireAuth(h.DeleteEventTypeCategory))
 	mux.HandleFunc("POST /v1/event-types", h.RequireAuth(h.CreateEventType))
 	mux.HandleFunc("GET /v1/event-types", h.RequireAuth(h.ListEventTypes))
 	mux.HandleFunc("GET /v1/event-types/{slug}", h.RequireAuth(h.GetEventType))
@@ -528,6 +532,8 @@ func New(ctx context.Context, cfg *config.Config, db *sql.DB, logger *slog.Logge
 	mux.HandleFunc("OPTIONS /v1/bookings", cors(func(http.ResponseWriter, *http.Request) {}))
 	mux.HandleFunc("GET /v1/bookings/{id}", bookingRL(h.GetBooking))
 	mux.HandleFunc("GET /v1/bookings", h.RequireAuth(h.ListBookings))
+	mux.HandleFunc("GET /v1/analytics/dashboard", h.RequireAuth(h.GetDashboard))
+	mux.HandleFunc("GET /v1/analytics/dashboard/export", h.RequireAuth(h.ExportDashboard))
 	mux.HandleFunc("POST /v1/bookings/{id}/cancel", h.RequireAuth(h.CancelBooking))
 	mux.HandleFunc("DELETE /v1/bookings/{id}", h.RequireAuth(h.DeleteBooking))
 	mux.HandleFunc("PATCH /v1/bookings/{id}/reschedule", h.RequireAuth(h.RescheduleBooking))
