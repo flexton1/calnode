@@ -2,11 +2,11 @@
 	import { base } from '$app/paths';
 	import { t } from '$lib/i18n';
 
-	let { active }: { active: 'dashboard' | 'event-types' } = $props();
+	let { active }: { active: 'dashboard' | 'booking-links' } = $props();
 
 	const tabs = $derived([
 		{ id: 'dashboard', href: base + '/', label: $t('home.tabs.dashboard') },
-		{ id: 'event-types', href: base + '/event-types', label: $t('home.tabs.eventTypes') }
+		{ id: 'booking-links', href: base + '/booking-links', label: $t('home.tabs.bookingLinks') }
 	]);
 </script>
 

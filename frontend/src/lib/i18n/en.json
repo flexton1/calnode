@@ -111,9 +111,8 @@
 	"home": {
 		"tabs": {
 			"dashboard": "Dashboard",
-			"eventTypes": "Event types"
-		},
-		"setup": "Setup and booking links"
+			"bookingLinks": "Booking links"
+		}
 	},
 	"eventCategories": {
 		"title": "Event type categories",

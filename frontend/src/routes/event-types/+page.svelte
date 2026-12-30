@@ -12,7 +12,6 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
-	import HomeTabs from '$lib/components/home-tabs.svelte';
 	import CategoryField from '$lib/components/event-types/category-field.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { toast } from 'svelte-sonner';
@@ -188,11 +187,9 @@
 
 <svelte:head><title>{$t('eventTypes.headTitle')}</title></svelte:head>
 
-<HomeTabs active="event-types" />
-
 <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
 	<div>
-		<h2 class="text-lg font-semibold tracking-tight">{$t('eventTypes.title')}</h2>
+		<h1 class="text-2xl font-semibold tracking-tight">{$t('eventTypes.title')}</h1>
 		<p class="mt-1 text-sm text-muted-foreground">
 			{scope === 'all' ? $t('eventTypes.subtitle.all') : $t('eventTypes.subtitle.mine')}
 		</p>

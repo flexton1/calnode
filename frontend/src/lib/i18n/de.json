@@ -111,9 +111,8 @@
 	"home": {
 		"tabs": {
 			"dashboard": "Dashboard",
-			"eventTypes": "Termintypen"
-		},
-		"setup": "Einrichtung und Buchungslinks"
+			"bookingLinks": "Buchungslinks"
+		}
 	},
 	"eventCategories": {
 		"title": "Termintypkategorien",

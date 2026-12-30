@@ -111,9 +111,8 @@
 	"home": {
 		"tabs": {
 			"dashboard": "Tableau de bord",
-			"eventTypes": "Types d’événements"
-		},
-		"setup": "Configuration et liens de réservation"
+			"bookingLinks": "Liens de réservation"
+		}
 	},
 	"eventCategories": {
 		"title": "Catégories de types d’événements",
