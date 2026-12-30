@@ -126,6 +126,32 @@ describe('booking analytics', () => {
 		await expect.poll(() => linkClick.mock.calls.length).toBe(2);
 	});
 
+	test('opens PDF printing for the current filtered dashboard layout', async () => {
+		localStorage.setItem(`${PREFERENCES_KEY}.default`, '["popularTimes"]');
+		mockRequests((params) => ({
+			...report,
+			metrics: {
+				...report.metrics,
+				created: { count: params.has('category_id', 'csm') ? 6 : 32, previous: 2 }
+			}
+		}));
+		const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+		const page = await render(Dashboard);
+		await page.getByRole('button', { name: 'Filters' }).click();
+		await page.getByRole('checkbox', { name: 'CSM bookings' }).click();
+		await page.getByRole('button', { name: 'Apply' }).click();
+		const created = page.getByRole('region', { name: 'Created events' });
+		await expect.element(created.getByText('6', { exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Export' }).click();
+		await page.getByRole('button', { name: 'Dashboard PDF' }).click();
+		await expect.poll(() => print.mock.calls.length).toBe(1);
+		await expect.element(page.getByRole('button', { name: 'Dashboard PDF' })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Remove filter CSM bookings' })).toBeVisible();
+		await expect.element(page.getByRole('region', { name: 'Completed events trend' })).toBeVisible();
+		await expect.element(page.getByRole('region', { name: 'Popular times' })).not.toBeInTheDocument();
+	});
+
 	test('persists chart visibility and restores the default layout', async () => {
 		const page = await render(Dashboard);
 		await page.getByRole('button', { name: 'Customize' }).click();
@@ -142,6 +168,51 @@ describe('booking analytics', () => {
 		await revisited.getByRole('button', { name: 'Restore defaults' }).click();
 		await revisited.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect.element(revisited.getByRole('region', { name: 'Popular times' })).toBeVisible();
+	});
+
+	test('shows the nearest date and completed count as the pointer moves across the trend', async () => {
+		const page = await render(Dashboard);
+		const trend = page.getByRole('region', { name: 'Completed events trend' });
+		const tooltip = browserPage.getByRole('tooltip');
+		await expect.element(trend).toBeVisible();
+		const canvas = trend.element().querySelector('canvas');
+		if (!canvas) throw new Error('Completed events trend canvas is missing');
+		const plot = browserPage.elementLocator(canvas);
+		await expect.element(tooltip).not.toBeInTheDocument();
+		const plotBounds = canvas.getBoundingClientRect();
+		const plotMidpoint = plotBounds.left + plotBounds.width / 2;
+
+		await plot.hover({ position: { x: 4, y: 80 } });
+		await expect.element(tooltip.getByText('Nov 1, 2026', { exact: true })).toBeVisible();
+		await expect.element(tooltip.getByText('2', { exact: true })).toBeVisible();
+		await expect.poll(() => tooltip.element().getBoundingClientRect().right).toBeLessThan(plotMidpoint);
+
+		await plot.hover({ position: { x: canvas.clientWidth - 4, y: 80 } });
+		await expect.element(tooltip.getByText('Nov 2, 2026', { exact: true })).toBeVisible();
+		await expect.element(tooltip.getByText('3', { exact: true })).toBeVisible();
+		await expect.poll(() => tooltip.element().getBoundingClientRect().left).toBeGreaterThan(plotMidpoint);
+
+		await trend.getByRole('heading').hover();
+		await expect.element(tooltip).not.toBeInTheDocument();
+	});
+
+	test('shows labels and values for weekday and horizontal bars', async () => {
+		const page = await render(Dashboard);
+		const times = page.getByRole('region', { name: 'Popular times' });
+		const monday = times.getByRole('button', { name: /Monday.*7 completed events/ });
+		const tooltip = browserPage.getByRole('tooltip');
+
+		await monday.hover();
+		await expect.element(tooltip.getByText('Monday', { exact: true })).toBeVisible();
+		await expect.element(tooltip.getByText('7', { exact: true })).toBeVisible();
+		await monday.click();
+		await times.getByRole('listitem').hover();
+		await expect.element(tooltip.getByText('10:00 AM', { exact: true })).toBeVisible();
+		await expect.element(tooltip.getByText('7', { exact: true })).toBeVisible();
+
+		await page.getByRole('region', { name: 'Events by duration' }).getByRole('listitem').hover();
+		await expect.element(tooltip.getByText('30 min', { exact: true })).toBeVisible();
+		await expect.element(tooltip.getByText('18', { exact: true })).toBeVisible();
 	});
 
 	test('keeps the latest date range when an older response arrives late', async () => {

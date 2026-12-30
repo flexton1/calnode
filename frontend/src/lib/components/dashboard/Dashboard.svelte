@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { get } from 'svelte/store';
 	import {
@@ -14,6 +14,7 @@
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import * as Popover from '$lib/components/ui/popover';
+	import * as Tooltip from '$lib/components/ui/tooltip';
 	import CompletedTrend from './CompletedTrend.svelte';
 	import HorizontalBars from './HorizontalBars.svelte';
 	import Panel from './Panel.svelte';
@@ -212,6 +213,18 @@
 		}
 	}
 
+	async function exportPdf() {
+		exportOpen = false;
+		exportError = false;
+		await tick();
+		if (!active) return;
+		try {
+			window.print();
+		} catch {
+			exportError = true;
+		}
+	}
+
 	function visible(key: PanelKey): boolean {
 		return !hiddenPanels.includes(key);
 	}
@@ -223,19 +236,20 @@
 
 {#snippet panel(key: PanelKey, children: import('svelte').Snippet, className = '')}
 	{#if visible(key)}
-		<Panel title={$t(`analytics.panels.${key}`)} description={$t(`analytics.panelHints.${key}`)} class={className}>
+		<Panel title={$t(`analytics.panels.${key}`)} description={$t(`analytics.panelHints.${key}`)} class={`print:break-inside-avoid ${className}`}>
 			{@render children()}
 		</Panel>
 	{/if}
 {/snippet}
 
-<div class="analytics">
+<Tooltip.Provider>
+<div class="analytics" data-dashboard-print>
 	<div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
 		<div>
 			<h2 class="text-lg font-semibold tracking-tight">{$t('analytics.title')}</h2>
 			<p class="mt-0.5 text-xs text-muted-foreground">{rangeLabel} · {$t('analytics.timezone', { timezone })}</p>
 		</div>
-		<div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+		<div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap print:hidden">
 			<Popover.Root bind:open={datesOpen} onOpenChange={(open) => {
 				if (!open) return;
 				showCustomDates = preset === null;
@@ -382,8 +396,9 @@
 					{$t('analytics.export')}
 					<ChevronDown class="size-3.5" aria-hidden="true" />
 				</Popover.Trigger>
-				<Popover.Content align="end" aria-label={$t('analytics.export')} class="w-44">
+				<Popover.Content align="end" aria-label={$t('analytics.export')} class="w-max min-w-44">
 					<div class="-m-2 grid gap-0.5">
+						<Button variant="ghost" class="justify-start" onclick={exportPdf}>{$t('analytics.exportPdf')}</Button>
 						<Button variant="ghost" class="justify-start" onclick={() => exportCsv('events')}>{$t('analytics.exportEvents')}</Button>
 						<Button variant="ghost" class="justify-start" onclick={() => exportCsv('users')}>{$t('analytics.exportUsers')}</Button>
 					</div>
@@ -401,17 +416,17 @@
 						<Button
 							variant="outline"
 							size="xs"
-							class="max-w-full rounded-full bg-muted"
+							class="max-w-full rounded-full bg-muted print:h-auto"
 							aria-label={$t('analytics.removeFilter', { name: option.name })}
 							onclick={() => removeFilter(key, value)}
 						>
-							<span class="max-w-55 truncate">{option.name}</span>
-							<X aria-hidden="true" />
+							<span class="max-w-55 truncate print:max-w-none print:whitespace-normal print:wrap-anywhere">{option.name}</span>
+							<X class="print:hidden" aria-hidden="true" />
 						</Button>
 					{/if}
 				{/each}
 			{/each}
-			<Button variant="ghost" size="xs" onclick={() => applyFilters(emptyFilters())}>{$t('common.clearFilters')}</Button>
+			<Button variant="ghost" size="xs" class="print:hidden" onclick={() => applyFilters(emptyFilters())}>{$t('common.clearFilters')}</Button>
 		</div>
 	{/if}
 
@@ -444,7 +459,7 @@
 						{@const delta = metric.count - metric.previous}
 						{@const trackingSince = report.reschedule_tracking_since}
 						{@const rescheduleNote = key === 'rescheduled' && trackingSince && report.prior_from < trackingSince}
-						<section aria-label={label} class="min-w-0 rounded-xl border bg-card p-3.5 last:col-span-2 sm:p-4 xl:last:col-span-1">
+						<section aria-label={label} class="min-w-0 rounded-xl border bg-card p-3.5 last:col-span-2 sm:p-4 xl:last:col-span-1 print:break-inside-avoid">
 							<div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-1.5 gap-y-4">
 								<h3 class="col-span-2 min-h-8 wrap-anywhere text-sm leading-tight font-medium min-[380px]:col-span-1 sm:min-h-0">{label}</h3>
 								<p class="col-start-1 row-start-2 self-center font-mono text-2xl leading-none font-semibold tracking-tight tabular-nums sm:text-3xl">
@@ -452,7 +467,7 @@
 								</p>
 								<Popover.Root>
 									<Popover.Trigger
-										class={buttonVariants({ variant: 'ghost', size: 'icon-sm', class: 'col-start-2 row-start-2 -mr-1.5 self-center text-muted-foreground min-[380px]:row-start-1 min-[380px]:-mt-1 min-[380px]:self-start' })}
+										class={buttonVariants({ variant: 'ghost', size: 'icon-sm', class: 'col-start-2 row-start-2 -mr-1.5 self-center text-muted-foreground min-[380px]:row-start-1 min-[380px]:-mt-1 min-[380px]:self-start print:hidden' })}
 										aria-label={$t('analytics.metricDefinition', { metric: label })}
 									>
 										<Info class="size-4" aria-hidden="true" />
@@ -484,7 +499,7 @@
 					{/each}
 				</div>
 
-				<div class="mt-4 grid items-start gap-4 lg:grid-cols-2">
+				<div class="mt-4 grid items-start gap-4 lg:grid-cols-2 print:block print:space-y-4">
 					{#snippet trend()}
 						<CompletedTrend points={report?.completed_trend ?? []} />
 					{/snippet}
@@ -587,7 +602,7 @@
 			{#if visible('hostsMost') || visible('hostsLeast')}
 				<section aria-label={$t('analytics.userData')} class="mt-7">
 					<h2 class="mb-3 text-sm font-semibold">{$t('analytics.userData')}</h2>
-					<div class="grid items-start gap-4 lg:grid-cols-2">
+					<div class="grid items-start gap-4 lg:grid-cols-2 print:block print:space-y-4">
 						{#snippet hostsMost()}
 							<HorizontalBars items={nameCounts(report?.hosts_most ?? [])} />
 						{/snippet}
@@ -602,6 +617,7 @@
 		</div>
 	{/if}
 </div>
+</Tooltip.Provider>
 
 <style>
 	.analytics {
@@ -609,5 +625,50 @@
 	}
 	:global(.dark) .analytics {
 		--analytics-chart: oklch(0.75 0.125 174);
+	}
+
+	@media print {
+		/* Keep the dashboard's ancestor chain so the report can flow across pages. */
+		:global(html:has([data-dashboard-print])),
+		:global(body:has([data-dashboard-print])),
+		:global(body :has([data-dashboard-print])) {
+			display: block;
+			height: auto;
+			min-height: 0;
+			max-width: none;
+			overflow: visible;
+			padding: 0;
+			background: white;
+		}
+		:global(body:has([data-dashboard-print]) > :not([data-dashboard-print], :has([data-dashboard-print]))),
+		:global(body :has([data-dashboard-print]) > :not([data-dashboard-print], :has([data-dashboard-print]))) {
+			display: none !important;
+		}
+		.analytics,
+		:global(.dark) .analytics {
+			--background: #fff;
+			--foreground: #18181b;
+			--card: var(--background);
+			--card-foreground: var(--foreground);
+			--muted: #f4f4f5;
+			--muted-foreground: #52525b;
+			--border: #d4d4d8;
+			--analytics-chart: oklch(0.49 0.099 174);
+			color: var(--foreground);
+			color-scheme: light;
+			-webkit-print-color-adjust: exact;
+			print-color-adjust: exact;
+		}
+		.analytics :global(h2),
+		.analytics :global(h3) {
+			break-after: avoid;
+		}
+		.analytics :global(tr),
+		.analytics :global(li) {
+			break-inside: avoid;
+		}
+		:global(.dark) .analytics :global([data-analytics-trend]) {
+			filter: brightness(0.7);
+		}
 	}
 </style>

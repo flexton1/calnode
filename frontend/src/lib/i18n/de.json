@@ -166,6 +166,7 @@
 		"export": "Exportieren",
 		"exportEvents": "Termindaten als CSV",
 		"exportUsers": "Nutzerdaten als CSV",
+		"exportPdf": "Dashboard als PDF",
 		"exportError": "Daten konnten nicht exportiert werden. Versuche es erneut.",
 		"loadError": "Die Buchungsanalyse konnte nicht geladen werden.",
 		"metricDefinition": "Über {metric}",

@@ -166,6 +166,7 @@
 		"export": "Exporter",
 		"exportEvents": "Données des événements en CSV",
 		"exportUsers": "Données des utilisateurs en CSV",
+		"exportPdf": "Tableau de bord en PDF",
 		"exportError": "Impossible d’exporter les données. Réessayez.",
 		"loadError": "Impossible de charger l’analyse des réservations.",
 		"metricDefinition": "À propos de « {metric} »",

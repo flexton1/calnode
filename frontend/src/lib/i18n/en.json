@@ -166,6 +166,7 @@
 		"export": "Export",
 		"exportEvents": "Event data CSV",
 		"exportUsers": "User data CSV",
+		"exportPdf": "Dashboard PDF",
 		"exportError": "Could not export analytics. Try again.",
 		"loadError": "Could not load booking analytics.",
 		"metricDefinition": "About {metric}",

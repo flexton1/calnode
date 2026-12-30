@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { locale, t } from '$lib/i18n';
 	import { prefs } from '$lib/prefs';
+	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { chartScale, type Weekday } from './report';
+	import ChartTooltip from './ChartTooltip.svelte';
 	import HorizontalBars from './HorizontalBars.svelte';
 
 	let { weekdays }: { weekdays: Weekday[] } = $props();
+	const chartId = $props.id();
 	let selectedDay = $state<number | null>(null);
 	const week = $derived(Array.from({ length: 7 }, (_, offset) => {
 		const day = ($prefs.week_start + offset) % 7 || 7;
@@ -42,21 +45,27 @@
 			<div class="relative grid grid-cols-7 gap-1 sm:gap-2">
 				{#each week as item (item.day)}
 					{@const dayDate = exampleDay(item.day)}
-					<button
-						type="button"
-						aria-label={$t('analytics.weekdayDetails', { day: fullDay.format(dayDate), count: number.format(item.count) })}
-						aria-pressed={selectedDay === item.day}
-						onclick={() => { selectedDay = selectedDay === item.day ? null : item.day; }}
-						class="group rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					>
-						<span class="relative flex h-[164px] items-end justify-center" aria-hidden="true">
-							<span
-								class="w-full max-w-11 rounded-t-sm bg-(--analytics-chart)/70 group-aria-pressed:bg-(--analytics-chart) group-hover:bg-(--analytics-chart)"
-								style:height={`${(item.count / scale.ceiling) * 100}%`}
-							></span>
-						</span>
-						<span class="mt-2 block truncate text-[11px] text-muted-foreground group-aria-pressed:text-foreground">{shortDay.format(dayDate)}</span>
-					</button>
+					{@const dayLabel = fullDay.format(dayDate)}
+					{@const count = number.format(item.count)}
+					{@const barId = `${chartId}-bar-${item.day}`}
+					<Tooltip.Root>
+						<Tooltip.Trigger
+							aria-label={$t('analytics.weekdayDetails', { day: dayLabel, count })}
+							aria-pressed={selectedDay === item.day}
+							onclick={() => { selectedDay = selectedDay === item.day ? null : item.day; }}
+							class="group rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						>
+							<span class="relative flex h-[164px] items-end justify-center" aria-hidden="true">
+								<span
+									id={barId}
+									class="w-full max-w-11 rounded-t-sm bg-(--analytics-chart)/70 group-aria-pressed:bg-(--analytics-chart) group-hover:bg-(--analytics-chart)"
+									style:height={`${(item.count / scale.ceiling) * 100}%`}
+								></span>
+							</span>
+							<span class="mt-2 block truncate text-[11px] text-muted-foreground group-aria-pressed:text-foreground">{shortDay.format(dayDate)}</span>
+						</Tooltip.Trigger>
+						<ChartTooltip label={dayLabel} value={count} anchor={`#${barId}`} />
+					</Tooltip.Root>
 				{/each}
 			</div>
 		</div>
