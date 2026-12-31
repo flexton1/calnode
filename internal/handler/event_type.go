@@ -53,6 +53,9 @@ type eventTypeJSON struct {
 	// Off by default and separate from the email, because an attendee the calendar invites
 	// sees the description too.
 	AnswersInCalendarEvent bool `json:"answers_in_calendar_event"`
+	// AnswersLater lets an authenticated API request book without the required intake
+	// answers; the attendee gets a link to them by email.
+	AnswersLater bool `json:"answers_later"`
 	// RedirectURL is where the booking page sends the booker after a confirmed booking
 	// (nil = no redirect; the page shows its own final confirmation). Absolute https, no
 	// credentials: validRedirectURL. RedirectWithBookingID appends ?booking_id=. (#268)
@@ -157,7 +160,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&msgConf, &msgCancel, &msgResched, &msgRemind, &msgGreeting,
 		&subjConf, &subjCancel, &subjResched, &subjRemind,
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
-		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar,
+		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar, &et.AnswersLater,
 		&et.AcceptanceEnabled, &nudges, &et.AcceptanceCancelAfter, &et.AcceptanceDaytimeOnly,
 		&msgAccept, &subjAccept, &et.CategoryID, &msgAcceptHTML,
 	}
@@ -238,7 +241,7 @@ const etColumns = `id, slug, name, description,
 	msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, msg_greeting,
 	subj_confirmation, subj_cancellation, subj_reschedule, subj_reminder,
 	price_cents, currency, invite_delivery, display_order,
-	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event,
+	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, answers_later,
 	acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
 	msg_acceptance, subj_acceptance, category_id`
 
@@ -346,6 +349,7 @@ type createEventTypeRequest struct {
 	ShowTakenSlots      *bool   `json:"show_taken_slots,omitempty"`
 	AnswersInHostEmail  *bool   `json:"answers_in_host_email,omitempty"`
 	AnswersInCalendar   *bool   `json:"answers_in_calendar_event,omitempty"`
+	AnswersLater        *bool   `json:"answers_later,omitempty" jsonschema:"let API bookings collect the required intake answers later, by email"`
 	ShowNextAvailable   *bool   `json:"show_next_available,omitempty"`
 	InviteDelivery      *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
 	Visibility          *string `json:"visibility,omitempty" jsonschema:"public (default), unlisted, or private"`
@@ -439,6 +443,7 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	// email, so that is chosen per event type (#264).
 	answersInHostEmail := req.AnswersInHostEmail != nil && *req.AnswersInHostEmail
 	answersInCalendar := req.AnswersInCalendar != nil && *req.AnswersInCalendar
+	answersLater := req.AnswersLater != nil && *req.AnswersLater
 	var redirectURL any // NULL unless a non-empty, valid URL was given
 	if req.RedirectURL != nil {
 		v, ok := validRedirectURL(*req.RedirectURL)
@@ -493,13 +498,13 @@ func (h *Handler) CreateEventType(w http.ResponseWriter, r *http.Request) {
 		   routing_mode, buffer_before_minutes, buffer_after_minutes,
 		   min_notice_minutes, max_future_days, max_active_bookings, show_taken_slots, show_next_available, invite_delivery,
 		   visibility, msg_confirmation, msg_cancellation, msg_reschedule, msg_reminder, display_order,
-		   answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, category_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, answers_later, category_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, user.ID, req.Slug, req.Name, req.Description,
 		req.DurationMinutes, slotInterval, locType, req.LocationValue, req.AllowPhoneCall != nil && *req.AllowPhoneCall,
 		routingMode, bufBefore, bufAfter, minNotice, maxFuture, maxActive, showTaken, showNext, inviteDelivery,
 		string(visibility), defaultMsgConfirmation, defaultMsgCancellation, defaultMsgReschedule, defaultMsgReminder, req.DisplayOrder,
-		answersInHostEmail, redirectURL, redirectWithID, answersInCalendar, req.CategoryID)
+		answersInHostEmail, redirectURL, redirectWithID, answersInCalendar, answersLater, req.CategoryID)
 	if err != nil {
 		if req.CategoryID != nil && db.IsForeignKeyViolation(err) {
 			h.writeError(w, http.StatusBadRequest, "event type category not found")
@@ -631,6 +636,7 @@ type patchEventTypeRequest struct {
 	ShowTakenSlots        *bool   `json:"show_taken_slots,omitempty"`
 	AnswersInHostEmail    *bool   `json:"answers_in_host_email,omitempty"`
 	AnswersInCalendar     *bool   `json:"answers_in_calendar_event,omitempty"`
+	AnswersLater          *bool   `json:"answers_later,omitempty" jsonschema:"let API bookings collect the required intake answers later, by email"`
 	ShowNextAvailable     *bool   `json:"show_next_available,omitempty"`
 	InviteDelivery        *string `json:"invite_delivery,omitempty" jsonschema:"calendar, calnode, or none"`
 	RedirectURL           *string `json:"redirect_url,omitempty" jsonschema:"HTTPS destination after confirmation; use an empty string to clear it"`
@@ -837,6 +843,9 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AnswersInCalendar != nil {
 		set("answers_in_calendar_event", *req.AnswersInCalendar)
+	}
+	if req.AnswersLater != nil {
+		set("answers_later", *req.AnswersLater)
 	}
 	if req.ShowNextAvailable != nil {
 		v := 0

@@ -49,6 +49,9 @@ type Booking struct {
 	PaymentStatus      string // none | pending | paid | refunded | refunding (refund claimed, Stripe call in flight)
 	AmountPaidCents    int
 	AmountPaidCurrency string
+	// AnswersPending is set while a booking made without its required intake answers waits
+	// for the attendee to send them (migration 00090).
+	AnswersPending bool
 	// ConfirmFailed reports whether the initial confirmation email failed (after
 	// retry). Operator-visible via the booking JSON; see migration 00064.
 	ConfirmFailed bool
@@ -108,6 +111,8 @@ type CreateParams struct {
 	LocationType  string
 	Organizer     Attendee
 	Answers       []Answer
+	// AnswersPending records that required answers are missing and will follow.
+	AnswersPending bool
 	// MaxActivePerInvitee caps how many active (upcoming, non-cancelled) bookings
 	// the organizer's email may already hold for this event type. 0 = unlimited.
 	MaxActivePerInvitee int

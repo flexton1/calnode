@@ -207,5 +207,14 @@
   "directory_empty": "Derzeit ist nichts buchbar.",
   "directory_members": "Teammitglieder",
   "directory_person_subtitle": "Zeit mit %s buchen",
-  "directory_team_subtitle": "Zeit mit dem Team %s buchen"
+  "directory_team_subtitle": "Zeit mit dem Team %s buchen",
+
+  "answers_title": "Ein paar Fragen vor dem Gespräch",
+  "answers_intro": "Das Gespräch ist gebucht. Bitte diese kurzen Fragen zur Vorbereitung beantworten.",
+  "answers_open": "Fragen beantworten",
+  "answers_submit": "Antworten senden",
+  "answers_done_title": "Vielen Dank",
+  "answers_done_text": "Die Antworten sind angekommen. Bis zum Gespräch.",
+  "answers_failed_error": "Die Antworten konnten nicht gesendet werden. Bitte erneut versuchen.",
+  "email_answers_lead": "Bitte vor dem Gespräch ein paar kurze Fragen beantworten:"
 }

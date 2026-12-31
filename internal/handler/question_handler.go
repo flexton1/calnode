@@ -484,12 +484,12 @@ func (e *answerError) Error() string { return e.msg }
 func (h *Handler) validateAnswers(w http.ResponseWriter, r *http.Request, eventTypeID string, loc *i18n.Locale, rawAnswers []struct {
 	QuestionID string `json:"question_id"`
 	Value      string `json:"value"`
-}) ([]booking.Answer, error) {
+}, allowMissing bool) ([]booking.Answer, bool, error) {
 	in := make([]booking.Answer, len(rawAnswers))
 	for i, a := range rawAnswers {
 		in[i] = booking.Answer{QuestionID: a.QuestionID, Value: a.Value}
 	}
-	out, err := h.validateAnswersCore(r.Context(), eventTypeID, in, loc)
+	out, missing, err := h.validateAnswersCore(r.Context(), eventTypeID, in, loc, allowMissing)
 	if err != nil {
 		var ae *answerError
 		if errors.As(err, &ae) {
@@ -498,9 +498,9 @@ func (h *Handler) validateAnswers(w http.ResponseWriter, r *http.Request, eventT
 			h.logger.ErrorContext(r.Context(), "validate answers", "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
 		}
-		return nil, err
+		return nil, false, err
 	}
-	return out, nil
+	return out, missing, nil
 }
 
 // checkboxTicked reports whether a submitted checkbox value means "ticked". Liberal in
@@ -525,13 +525,15 @@ func checkboxTicked(v string) bool {
 // question_id) are only reachable from a malformed client, so they stay English as API
 // diagnostics. A nil loc is fine — i18n.Locale.T falls back to English — which is what
 // the MCP tool path passes when the caller has no browser locale.
-func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, rawAnswers []booking.Answer, loc *i18n.Locale) ([]booking.Answer, error) {
+// With allowMissing a required question may be left out; missing reports whether any was. The
+// answers that were given are checked as always.
+func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, rawAnswers []booking.Answer, loc *i18n.Locale, allowMissing bool) (out []booking.Answer, missing bool, err error) {
 	// Load all questions for this event type (label included for error messages).
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT id, label, type, options, required, COALESCE(default_country_code, '')
 		FROM event_type_questions WHERE event_type_id = ?`, eventTypeID)
 	if err != nil {
-		return nil, fmt.Errorf("validate answers: load questions: %w", err)
+		return nil, false, fmt.Errorf("validate answers: load questions: %w", err)
 	}
 	defer rows.Close()
 
@@ -549,7 +551,7 @@ func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, r
 		var optRaw sql.NullString
 		var reqInt int
 		if err := rows.Scan(&q.id, &q.label, &q.qtype, &optRaw, &reqInt, &q.cc); err != nil {
-			return nil, fmt.Errorf("validate answers: scan: %w", err)
+			return nil, false, fmt.Errorf("validate answers: scan: %w", err)
 		}
 		q.required = reqInt != 0
 		if optRaw.Valid && optRaw.String != "" {
@@ -558,23 +560,22 @@ func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, r
 		questions[q.id] = q
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("validate answers: rows: %w", err)
+		return nil, false, fmt.Errorf("validate answers: rows: %w", err)
 	}
 
 	// Index submitted answers by question_id; reject duplicates and unknown IDs.
 	submitted := map[string]string{}
 	for _, a := range rawAnswers {
 		if _, ok := questions[a.QuestionID]; !ok {
-			return nil, &answerError{fmt.Sprintf("unknown question_id %q", a.QuestionID)}
+			return nil, false, &answerError{fmt.Sprintf("unknown question_id %q", a.QuestionID)}
 		}
 		if _, dup := submitted[a.QuestionID]; dup {
-			return nil, &answerError{fmt.Sprintf("duplicate answer for question_id %q", a.QuestionID)}
+			return nil, false, &answerError{fmt.Sprintf("duplicate answer for question_id %q", a.QuestionID)}
 		}
 		submitted[a.QuestionID] = a.Value
 	}
 
 	// Validate each question.
-	var out []booking.Answer
 	for _, q := range questions {
 		val, answered := submitted[q.id]
 
@@ -588,7 +589,11 @@ func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, r
 		if q.qtype == "checkbox" {
 			ticked := answered && checkboxTicked(val)
 			if q.required && !ticked {
-				return nil, &answerError{loc.Tf("err_required_checkbox", q.label)}
+				if allowMissing {
+					missing = true
+					continue
+				}
+				return nil, false, &answerError{loc.Tf("err_required_checkbox", q.label)}
 			}
 			if answered {
 				canonical := "no"
@@ -601,7 +606,11 @@ func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, r
 		}
 
 		if q.required && (!answered || strings.TrimSpace(val) == "") {
-			return nil, &answerError{loc.Tf("err_required_field", q.label)}
+			if allowMissing {
+				missing = true
+				continue
+			}
+			return nil, false, &answerError{loc.Tf("err_required_field", q.label)}
 		}
 		// Phone answers are stored in E.164, with the attendee's input kept as RawValue.
 		// One that can't be normalised is refused, never stored as typed: the value is
@@ -620,7 +629,7 @@ func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, r
 				if q.cc == "" && !hasInternationalPrefix(raw) {
 					key = "err_phone_country_code"
 				}
-				return nil, &answerError{loc.Tf(key, q.label)}
+				return nil, false, &answerError{loc.Tf(key, q.label)}
 			}
 			rawValue := raw
 			if rawValue == e164 {
@@ -638,12 +647,12 @@ func (h *Handler) validateAnswersCore(ctx context.Context, eventTypeID string, r
 				}
 			}
 			if !valid {
-				return nil, &answerError{loc.Tf("err_invalid_option", q.label, val)}
+				return nil, false, &answerError{loc.Tf("err_invalid_option", q.label, val)}
 			}
 		}
 		if answered {
 			out = append(out, booking.Answer{QuestionID: q.id, Value: val})
 		}
 	}
-	return out, nil
+	return out, missing, nil
 }

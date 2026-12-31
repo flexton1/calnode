@@ -69,6 +69,10 @@ const FieldHoursBefore = "hours_before"
 // FieldNudgeNumber is the same for booking.acceptance_nudge: which nudge this is, from 1.
 const FieldNudgeNumber = "nudge_number"
 
+// FieldAnswersPending is sent only while it is true, on any event of such a booking that
+// carries it: the attendee still has to answer the required intake questions.
+const FieldAnswersPending = "answers_pending"
+
 // AllFields is every selectable field, in payload order. Used to validate config
 // and (UI) to render the checkbox list.
 var AllFields = []string{
@@ -153,6 +157,11 @@ type BookingPayload struct {
 	NudgeNumber int `json:"nudge_number,omitempty"`
 	// Used only by the Calendly-format booking.created webhook.
 	BaseURL string `json:"-"`
+	// AnswersPending: required intake answers will follow. Native payloads say so. The
+	// Calendly format cannot, and its receivers judge a booking by its answers, so those
+	// webhooks get booking.created only once the answers are in (LateAnswers).
+	AnswersPending bool `json:"-"`
+	LateAnswers    bool `json:"-"`
 }
 
 type Service struct {
@@ -515,6 +524,9 @@ func buildData(bd enrichedBooking, fields []string) map[string]any {
 	if bd.core.HoursBefore > 0 {
 		out[FieldHoursBefore] = bd.core.HoursBefore
 	}
+	if bd.core.AnswersPending {
+		out[FieldAnswersPending] = true
+	}
 	if bd.core.NudgeNumber > 0 {
 		out[FieldNudgeNumber] = bd.core.NudgeNumber
 	}
@@ -588,6 +600,12 @@ func deliveryTargets(ctx context.Context, tx *sql.Tx, event string, p BookingPay
 		if err := rows.Scan(&target.id, &target.ownerID, &target.format, &eventsJSON, &fieldsJSON,
 			&eventTypeIDsJSON, &eventTypeID, &target.includeAnswers); err != nil {
 			return nil, fmt.Errorf("webhook: scan: %w", err)
+		}
+		if event == EventBookingCreated {
+			calendly := target.format == FormatCalendly
+			if calendly && p.AnswersPending || !calendly && p.LateAnswers {
+				continue
+			}
 		}
 		var events []string
 		if err := json.Unmarshal([]byte(eventsJSON), &events); err != nil || !slices.Contains(events, event) {

@@ -144,6 +144,24 @@ func (c *Client) CreateEvent(ctx context.Context, userID string, p calendar.Crea
 // Returns nil if eventID is empty or the user has no connection. sendUpdates=all
 // so the attendee is notified of the new time.
 func (c *Client) UpdateEvent(ctx context.Context, userID, calendarID, eventID string, start, end time.Time) error {
+	return c.patchEvent(ctx, userID, calendarID, eventID, "all", struct {
+		Start calEventDateTime `json:"start"`
+		End   calEventDateTime `json:"end"`
+	}{
+		Start: calEventDateTime{DateTime: start.UTC().Format(time.RFC3339), TimeZone: "UTC"},
+		End:   calEventDateTime{DateTime: end.UTC().Format(time.RFC3339), TimeZone: "UTC"},
+	})
+}
+
+// UpdateEventDescription replaces an event's description. Guests are not notified.
+func (c *Client) UpdateEventDescription(ctx context.Context, userID, calendarID, eventID, description string) error {
+	return c.patchEvent(ctx, userID, calendarID, eventID, "none", struct {
+		Description string `json:"description"`
+	}{description})
+}
+
+// patchEvent sends a partial update. sendUpdates is Google's "all" or "none".
+func (c *Client) patchEvent(ctx context.Context, userID, calendarID, eventID, sendUpdates string, change any) error {
 	if eventID == "" {
 		return nil
 	}
@@ -162,18 +180,12 @@ func (c *Client) UpdateEvent(ctx context.Context, userID, calendarID, eventID st
 		calID = calendarID
 	}
 
-	body, err := json.Marshal(struct {
-		Start calEventDateTime `json:"start"`
-		End   calEventDateTime `json:"end"`
-	}{
-		Start: calEventDateTime{DateTime: start.UTC().Format(time.RFC3339), TimeZone: "UTC"},
-		End:   calEventDateTime{DateTime: end.UTC().Format(time.RFC3339), TimeZone: "UTC"},
-	})
+	body, err := json.Marshal(change)
 	if err != nil {
 		return fmt.Errorf("gcal: update event marshal: %w", err)
 	}
 
-	apiURL := c.apiBase + "/calendars/" + url.PathEscape(calID) + "/events/" + url.PathEscape(eventID) + "?sendUpdates=all"
+	apiURL := c.apiBase + "/calendars/" + url.PathEscape(calID) + "/events/" + url.PathEscape(eventID) + "?sendUpdates=" + sendUpdates
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, apiURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("gcal: update event request: %w", err)

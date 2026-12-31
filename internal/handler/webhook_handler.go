@@ -17,7 +17,7 @@ import (
 
 var validWebhookEvents = []string{
 	webhook.EventBookingCreated, "booking.cancelled", "booking.rescheduled", "booking.rsvp", "booking.reminder",
-	"booking.acceptance_nudge",
+	"booking.acceptance_nudge", webhook.EventBookingAnswered,
 	"recording.completed", "transcript.ready", "notes.ready",
 }
 

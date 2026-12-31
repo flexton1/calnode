@@ -192,5 +192,14 @@
   "directory_empty": "No hay nada reservable por ahora.",
   "directory_members": "Miembros del equipo",
   "directory_person_subtitle": "Reserva tiempo con %s",
-  "directory_team_subtitle": "Reserva tiempo con el equipo %s"
+  "directory_team_subtitle": "Reserva tiempo con el equipo %s",
+
+  "answers_title": "Unas preguntas antes de la llamada",
+  "answers_intro": "Tu llamada está reservada. Responde a estas breves preguntas para que podamos prepararla.",
+  "answers_open": "Responder a las preguntas",
+  "answers_submit": "Enviar respuestas",
+  "answers_done_title": "Gracias",
+  "answers_done_text": "Hemos recibido tus respuestas. Nos vemos en la llamada.",
+  "answers_failed_error": "No se han podido enviar tus respuestas. Inténtalo de nuevo.",
+  "email_answers_lead": "Antes de la llamada, responde a unas breves preguntas:"
 }

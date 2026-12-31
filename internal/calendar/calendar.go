@@ -93,6 +93,12 @@ type EventRecognizer interface {
 	RecognizesEvent(eventID string) bool
 }
 
+// DescriptionUpdater is implemented by a provider that can change the description of an
+// existing event without notifying its guests.
+type DescriptionUpdater interface {
+	UpdateEventDescription(ctx context.Context, userID, calendarID, eventID, description string) error
+}
+
 // ErrEventUnreachable matches an UpdateEvent or CancelEvent error that was refused before
 // anything was sent, because the stored ids do not identify one connected account to act as.
 // It is a verdict on stored state, not a failed request: a retry re-reads the same connections
@@ -452,6 +458,15 @@ func (s *Service) providerForEvent(ctx context.Context, userID, eventID, storedP
 func (s *Service) UpdateEvent(ctx context.Context, userID, calendarID, eventID, provider string, start, end time.Time) error {
 	if pr := s.providerForEvent(ctx, userID, eventID, provider); pr != nil {
 		return pr.UpdateEvent(ctx, userID, calendarID, eventID, start, end)
+	}
+	return nil
+}
+
+// UpdateEventDescription changes an event's description. A provider that cannot do that
+// leaves the event as it is.
+func (s *Service) UpdateEventDescription(ctx context.Context, userID, calendarID, eventID, provider, description string) error {
+	if u, ok := s.providerForEvent(ctx, userID, eventID, provider).(DescriptionUpdater); ok {
+		return u.UpdateEventDescription(ctx, userID, calendarID, eventID, description)
 	}
 	return nil
 }

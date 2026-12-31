@@ -56,6 +56,9 @@ type managePageData struct {
 	// AcceptState shows the "Yes, I'll be there" button (acceptPending), a line saying the
 	// booker already confirmed (acceptAccepted), or nothing ("").
 	AcceptState string
+	// AnswersPending offers the link to the intake questions a booking still lacks.
+	AnswersPending bool
+	Questions      []bookQuestion // answers page only
 	// Tracking
 	HeadHTML         template.HTML
 	DataLayerEnabled bool
@@ -99,6 +102,18 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	loc := h.resolveLocale(r)
+	data, err := h.loadManageData(r, b, token, loc)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "manage page: load event type", "error", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	h.renderManage(w, r, data, loc)
+}
+
+// loadManageData describes a booking for the pages behind its manage link.
+func (h *Handler) loadManageData(r *http.Request, b *booking.Booking, token string, loc *i18n.Locale) (managePageData, error) {
 	var etName, etSlug, locType, locValue string
 	var durMins, maxDays, minNotice int
 	var showNext bool
@@ -109,9 +124,7 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		FROM event_types et JOIN users u ON u.id = et.user_id
 		WHERE et.id = ?`, b.EventTypeID).
 		Scan(&etName, &etSlug, &durMins, &maxDays, &minNotice, &locType, &locValue, &hostName, &accentColor, &showNext); err != nil {
-		h.logger.ErrorContext(r.Context(), "manage page: load event type", "error", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
+		return managePageData{}, err
 	}
 	accentColor = accentOrDefault(accentColor)
 
@@ -125,7 +138,6 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 	// Show the actual assigned host(s) for this booking, not the event-type owner
 	// (round-robin/Group route elsewhere). Falls back to the owner name above if
 	// no booking_hosts rows exist. The avatar uses the primary host.
-	loc := h.resolveLocale(r)
 	var hostInitial, avatarURL, soleHost string
 	if hosts := h.displayHostsForBooking(r.Context(), b.ID); len(hosts) > 0 {
 		hostName = hostsLabel(hosts, loc)
@@ -147,7 +159,7 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		orgTZ = "UTC"
 	}
 
-	data := managePageData{
+	return managePageData{
 		AccentColor:      accentColor,
 		AccentForeground: accentForeground(accentColor),
 		Token:            token,
@@ -168,14 +180,18 @@ func (h *Handler) ManagePage(w http.ResponseWriter, r *http.Request) {
 		OrganizerTZ:      orgTZ,
 		Status:           b.Status,
 		AcceptState:      h.manageAcceptState(r.Context(), b),
-	}
-	h.renderManage(w, r, data, loc)
+		AnswersPending:   b.AnswersPending && b.Status == "confirmed",
+	}, nil
 }
 
 // renderManage finishes populating data (tracking/branding/locale) and executes the
 // template. loc is the request's already-resolved locale — the caller resolves it (a DB
 // read for the operator's fallback setting), so this doesn't redundantly re-resolve it.
 func (h *Handler) renderManage(w http.ResponseWriter, r *http.Request, data managePageData, loc *i18n.Locale) {
+	h.renderManageTemplate(w, r, manageTmpl, data, loc)
+}
+
+func (h *Handler) renderManageTemplate(w http.ResponseWriter, r *http.Request, tmpl *template.Template, data managePageData, loc *i18n.Locale) {
 	track := h.loadTrackingSettings(r.Context())
 	dlFields, _ := json.Marshal(track.DataLayerFields)
 	data.HeadHTML = template.HTML(track.HeadHTML) // #nosec G203 -- admin-only "code injection" feature (Settings -> Tracking); intentionally raw, documented, gated by requireAdmin on the settings endpoint
@@ -206,7 +222,7 @@ func (h *Handler) renderManage(w http.ResponseWriter, r *http.Request, data mana
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Vary", "Accept-Language, Cookie") // see the same header in book.go's BookPage
-	if err := manageTmpl.Execute(w, data); err != nil {
+	if err := tmpl.Execute(w, data); err != nil {
 		h.logger.ErrorContext(r.Context(), "manage page: template", "error", err)
 	}
 }

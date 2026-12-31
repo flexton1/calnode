@@ -112,7 +112,7 @@ partial unique index covers) — no TOCTOU between concurrent bookings.
   (per-invitee cap, enforced); `seat_limit` (group/class — column exists but is
   **not enforced**); `team_id` — vestigial for routing; `visibility` — public |
   unlisted | private, with `internal` reserved (see Event-type visibility below);
-  `answers_in_host_email`, `answers_in_calendar_event`; `redirect_url` + `redirect_with_booking_id`;
+  `answers_in_host_email`, `answers_in_calendar_event`, `answers_later`; `redirect_url` + `redirect_with_booking_id`;
   `acceptance_*`, see invite acceptance checks in §12),
   `event_type_hosts`
   (the host-roles table), `event_type_questions` (intake form),
@@ -858,7 +858,15 @@ as the desired state:
   and sees it. `Handler.calendarEventDescription` builds the text for all three paths that
   create an event (new booking, reconciler, reassignment). It caps the answers' length,
   since Google refuses an oversized description and the Meet link would go with it.
-  Existing events are never rewritten.
+  Existing events are rewritten only when answers arrive later, on Google (see below).
+- **Answers later** (`event_types.answers_later`, migration 00090, **default off**,
+  `answers_later.go`): `POST /v1/bookings` with `answer_later` skips the *required* check but
+  still validates what was sent. The endpoint is public, so `allowAnswerLater` demands an API
+  key of the owner or an admin. `bookings.answers_pending` marks the gap; the attendee closes
+  it on `/manage/{token}/answers`, behind the ordinary manage token.
+  `SaveLateAnswers` clears the flag and stores the answers in one transaction, so a double
+  submit gets a 409 and announces nothing twice. Webhooks: native `booking.created` goes out
+  at once with `answers_pending`; Calendly-format ones wait for the answers.
 - **Branding (`branding_settings.go`, migrations 00029/00050):** instance-wide
   `business_name` + `logo_url` + `banner_url` on the singleton row. Business name is the
   wordmark fallback (defaults to "Calnode") + public-page header; the logo is the email

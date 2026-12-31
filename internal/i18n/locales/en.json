@@ -213,5 +213,14 @@
   "directory_empty": "Nothing bookable here right now.",
   "directory_members": "Team members",
   "directory_person_subtitle": "Book time with %s",
-  "directory_team_subtitle": "Book time with the %s team"
+  "directory_team_subtitle": "Book time with the %s team",
+
+  "answers_title": "A few questions before your call",
+  "answers_intro": "Your call is booked. Please answer these short questions so we can prepare for it.",
+  "answers_open": "Answer the questions",
+  "answers_submit": "Send answers",
+  "answers_done_title": "Thank you",
+  "answers_done_text": "We have your answers. See you on the call.",
+  "answers_failed_error": "Your answers could not be sent. Please try again.",
+  "email_answers_lead": "Before the call, please answer a few short questions:"
 }

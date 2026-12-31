@@ -185,5 +185,14 @@
   "directory_empty": "Er is momenteel niets te boeken.",
   "directory_members": "Teamleden",
   "directory_person_subtitle": "Boek tijd met %s",
-  "directory_team_subtitle": "Boek tijd met het %s-team"
+  "directory_team_subtitle": "Boek tijd met het %s-team",
+
+  "answers_title": "Een paar vragen voor je gesprek",
+  "answers_intro": "Je gesprek is geboekt. Beantwoord deze korte vragen zodat we het kunnen voorbereiden.",
+  "answers_open": "Vragen beantwoorden",
+  "answers_submit": "Antwoorden versturen",
+  "answers_done_title": "Bedankt",
+  "answers_done_text": "We hebben je antwoorden ontvangen. Tot dan.",
+  "answers_failed_error": "Je antwoorden konden niet worden verstuurd. Probeer het opnieuw.",
+  "email_answers_lead": "Beantwoord voor het gesprek een paar korte vragen:"
 }

@@ -31,6 +31,7 @@ type BookingData struct {
 	LocationValue      string
 	CancellationReason string
 	ManageURL          string // manage link (reschedule/cancel), set at booking creation
+	AnswersPending     bool   // the attendee still has to answer the intake questions
 	BaseURL            string
 	CustomNote         string // optional host-configured note appended to the email body
 	SubjectOverride    string // optional per-event-type custom subject; falls back to the default when empty
@@ -102,6 +103,14 @@ type BookingData struct {
 type BookingHost struct {
 	Name      string
 	AvatarURL string
+}
+
+// AnswersURL is the attendee's page for the intake questions, or "" when none are pending.
+func (d BookingData) AnswersURL() string {
+	if !d.AnswersPending || d.ManageURL == "" {
+		return ""
+	}
+	return d.ManageURL + "/answers"
 }
 
 // AcceptanceEventName uses the title the recipient will see in their calendar.
@@ -537,7 +546,10 @@ var confirmOrgTmpl = template.Must(template.New("confirm-org").Parse(
 {{.T "email_label_start"}}:    {{.StartFmt}}
 {{.T "email_label_end"}}:      {{.EndFmt}}{{if .LocationValue}}
 {{.T "email_label_location"}}: {{.LocationValue}}{{end}}
-
+{{if .AnswersURL}}
+{{.T "email_answers_lead"}}
+{{.AnswersURL}}
+{{end}}
 {{.T "email_add_to_calendar"}}
   {{.T "email_calendar_google"}}:  {{.GoogleCalURL}}
   {{.T "email_calendar_outlook"}}: {{.OutlookCalURL}}

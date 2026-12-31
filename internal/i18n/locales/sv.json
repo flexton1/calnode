@@ -185,5 +185,14 @@
   "directory_empty": "Inget att boka just nu.",
   "directory_members": "Teammedlemmar",
   "directory_person_subtitle": "Boka tid med %s",
-  "directory_team_subtitle": "Boka tid med %s-teamet"
+  "directory_team_subtitle": "Boka tid med %s-teamet",
+
+  "answers_title": "Några frågor före samtalet",
+  "answers_intro": "Ditt samtal är bokat. Svara på de här korta frågorna så att vi kan förbereda oss.",
+  "answers_open": "Svara på frågorna",
+  "answers_submit": "Skicka svar",
+  "answers_done_title": "Tack",
+  "answers_done_text": "Vi har fått dina svar. Vi hörs.",
+  "answers_failed_error": "Svaren kunde inte skickas. Försök igen.",
+  "email_answers_lead": "Svara på några korta frågor före samtalet:"
 }

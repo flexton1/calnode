@@ -160,10 +160,10 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO bookings
 		  (id, event_type_id, host_id, start_at, end_at, status, location_value, location_type,
-		   invite_delivery, availability_override_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, NULLIF(?, ''), ?, ?)`,
+		   invite_delivery, availability_override_by, answers_pending, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, NULLIF(?, ''), ?, ?, ?)`,
 		bookingID, p.EventTypeID, chosenHost, startStr, endStr, p.LocationValue, p.LocationType,
-		inviteDelivery, p.AvailabilityOverrideBy, now, now)
+		inviteDelivery, p.AvailabilityOverrideBy, p.AnswersPending, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
@@ -201,14 +201,8 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		return nil, fmt.Errorf("booking: insert attendee: %w", err)
 	}
 
-	for _, ans := range p.Answers {
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO booking_answers (id, booking_id, question_id, value, raw_value)
-			VALUES (?, ?, ?, ?, NULLIF(?, ''))`,
-			uid.New(), bookingID, ans.QuestionID, ans.Value, ans.RawValue)
-		if err != nil {
-			return nil, fmt.Errorf("booking: insert answer: %w", err)
-		}
+	if err := insertAnswers(ctx, tx, bookingID, p.Answers); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -226,11 +220,55 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		LocationValue:  p.LocationValue,
 		LocationType:   p.LocationType,
 		InviteDelivery: inviteDelivery,
+		AnswersPending: p.AnswersPending,
 		CreatedAt:      nowT,
 		UpdatedAt:      nowT,
 
 		AvailabilityOverrideBy: p.AvailabilityOverrideBy,
 	}, nil
+}
+
+// ErrAnswersNotPending means the booking is not waiting for intake answers: they were
+// already sent, or the booking was cancelled meanwhile.
+var ErrAnswersNotPending = errors.New("booking: no answers are pending")
+
+// SaveLateAnswers stores the intake answers of a booking that was made without them.
+// answers is the complete set and replaces any sent with the booking.
+func (s *Service) SaveLateAnswers(ctx context.Context, bookingID string, answers []Answer) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("booking: late answers: begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	res, err := tx.ExecContext(ctx, `
+		UPDATE bookings SET answers_pending = 0, updated_at = ?
+		WHERE id = ? AND answers_pending = 1 AND status = 'confirmed'`,
+		time.Now().UTC().Format(time.RFC3339Nano), bookingID)
+	if err != nil {
+		return fmt.Errorf("booking: late answers: claim: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrAnswersNotPending
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM booking_answers WHERE booking_id = ?`, bookingID); err != nil {
+		return fmt.Errorf("booking: late answers: replace: %w", err)
+	}
+	if err := insertAnswers(ctx, tx, bookingID, answers); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertAnswers(ctx context.Context, tx *sql.Tx, bookingID string, answers []Answer) error {
+	for _, ans := range answers {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO booking_answers (id, booking_id, question_id, value, raw_value)
+			VALUES (?, ?, ?, ?, NULLIF(?, ''))`,
+			uid.New(), bookingID, ans.QuestionID, ans.Value, ans.RawValue); err != nil {
+			return fmt.Errorf("booking: insert answer: %w", err)
+		}
+	}
+	return nil
 }
 
 // clearNeedsSync drops reschedule-drift flags when a booking is cancelled: the
@@ -350,7 +388,7 @@ const bookingColumns = `id, event_type_id, host_id, start_at, end_at, status,
 	       COALESCE(cancellation_reason, ''), COALESCE(location_value, ''),
 	       created_at, updated_at,
 	       payment_status, amount_paid_cents, amount_paid_currency, location_type,
-	       confirm_failed, invite_delivery, COALESCE(availability_override_by, '')`
+	       confirm_failed, invite_delivery, COALESCE(availability_override_by, ''), answers_pending`
 
 // hostBusy reports whether hostID has any non-cancelled booking overlapping
 // [start, end) — the double-booking invariant every write path (Create, Reschedule,
@@ -760,7 +798,7 @@ func scanBooking(s scanner) (*Booking, error) {
 		&b.CancellationReason, &b.LocationValue,
 		&createdStr, &updatedStr,
 		&b.PaymentStatus, &b.AmountPaidCents, &b.AmountPaidCurrency, &b.LocationType,
-		&confirmFailed, &b.InviteDelivery, &b.AvailabilityOverrideBy,
+		&confirmFailed, &b.InviteDelivery, &b.AvailabilityOverrideBy, &b.AnswersPending,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound

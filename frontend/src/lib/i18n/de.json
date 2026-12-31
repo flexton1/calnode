@@ -1965,6 +1965,8 @@
 			"answersInHostEmailHint": "Die E-Mail zur neuen Buchung an jeden Gastgeber enthält die Antworten des Gastes auf die Formularfragen, damit sie vor dem Termin bereitliegen. Nur Gastgeber erhalten sie: Die E-Mails des Gastes enthalten sie nie. Standardmäßig aus, weil Antworten persönliche Angaben enthalten können.",
 			"answersInCalendarEvent": "Antworten aus dem Formular im Kalendereintrag anzeigen",
 			"answersInCalendarEventHint": "Die Beschreibung des Termins im Kalender jedes Gastgebers enthält die Antworten des Gastes. Wenn der Kalender des Gastgebers die Einladung verschickt, sieht der Gast sie dort ebenfalls. Gilt für neue Buchungen. Standardmäßig aus, weil Antworten persönliche Angaben enthalten können.",
+			"answersLater": "Verbundene Apps dürfen zuerst buchen, die Fragen folgen per E-Mail",
+			"answersLaterHint": "Apps, die über die API buchen, z. B. Unibox, können ohne die Pflichtantworten buchen. Die Bestätigungs-E-Mail enthält dann einen Link zu den Fragen. Die Buchungsseite fragt sie weiterhin ab. Webhooks im Calendly-Format werden erst gesendet, wenn die Antworten vorliegen.",
 			"msg": {
 				"confirmation": "Buchungsbestätigung",
 				"cancellation": "Stornierungsmitteilung",

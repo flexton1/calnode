@@ -192,6 +192,10 @@ body {
       {{if .AcceptState}}
       <p id="accepted-note" class="accepted-note{{if ne .AcceptState "accepted"}} hidden{{end}}" role="status">{{call .T "accepted_note"}}</p>
       {{end}}
+      {{if .AnswersPending}}
+      <p class="hint">{{call .T "answers_intro"}}</p>
+      <a class="btn-primary" id="answers-link" style="text-align:center;text-decoration:none;margin-bottom:.75rem;" href="/manage/{{.Token}}/answers">{{call .T "answers_open"}}</a>
+      {{end}}
       <button class="btn-primary" id="reschedule-btn">{{call .T "reschedule"}}</button>
       <button class="btn-secondary" id="cancel-btn">{{call .T "cancel_booking"}}</button>
     </div>

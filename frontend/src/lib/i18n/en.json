@@ -1962,6 +1962,8 @@
 			"answersInHostEmailHint": "The new-booking email to each host includes the attendee's answers to the intake questions, so they are at hand before the meeting. Only hosts receive them: the attendee's emails never include them. Off by default, because answers can contain personal details.",
 			"answersInCalendarEvent": "List intake answers in the calendar event",
 			"answersInCalendarEventHint": "The description of the event on each host's calendar includes the attendee's answers. If the host's calendar sends the invite, the attendee sees them there too. Applies to new bookings. Off by default, because answers can contain personal details.",
+			"answersLater": "Let connected apps book first and ask the questions by email",
+			"answersLaterHint": "Apps that book through the API, such as Unibox, can book without the required answers. The confirmation email then links to a page with the questions. The booking page still asks them. Calendly-format webhooks are sent once the answers are in.",
 			"addReminder": "+ Add reminder",
 			"customMessages": "Custom messages",
 			"customMessagesHint": "Add an optional note appended to each email type.",

@@ -654,7 +654,7 @@ func (h *Handler) createBookingForSlug(ctx context.Context, slug string, startAt
 	}
 	// The attendee's own locale (set by the assistant from the page's resolved language;
 	// empty for MCP callers, which i18n.Get turns into nil → English).
-	answers, err := h.validateAnswersCore(ctx, et.ID, rawAnswers, i18n.Get(organizer.Locale))
+	answers, _, err := h.validateAnswersCore(ctx, et.ID, rawAnswers, i18n.Get(organizer.Locale), false)
 	if err != nil {
 		return nil, err
 	}
@@ -798,6 +798,9 @@ type bookingJSON struct {
 	PaymentStatus      string `json:"payment_status,omitempty" jsonschema:"payment state for paid event types: paid, refunded, or pending; absent for free bookings"`
 	AmountPaidCents    int    `json:"amount_paid_cents,omitempty" jsonschema:"amount charged in minor units (e.g. cents); absent for free bookings"`
 	AmountPaidCurrency string `json:"amount_paid_currency,omitempty" jsonschema:"ISO 4217 currency of the charge (lowercase)"`
+	// AnswersPending means required intake answers are still missing: the booking was made
+	// with answer_later and the attendee has not sent them yet.
+	AnswersPending bool `json:"answers_pending,omitempty" jsonschema:"true while the attendee still has to answer the required intake questions"`
 	// ConfirmFailed flags a booking whose initial confirmation email failed after
 	// retry — operator-visible so a lost confirmation can be followed up manually.
 	ConfirmFailed bool `json:"confirm_failed,omitempty"`
@@ -848,6 +851,7 @@ func toBookingJSON(b *booking.Booking) bookingJSON {
 		j.AmountPaidCurrency = b.AmountPaidCurrency
 	}
 	j.ConfirmFailed = b.ConfirmFailed
+	j.AnswersPending = b.AnswersPending
 	return j
 }
 
@@ -920,6 +924,9 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 			QuestionID string `json:"question_id"`
 			Value      string `json:"value"`
 		} `json:"answers"`
+		// AnswerLater books without the required intake answers and has the attendee send
+		// them from a link in the confirmation email. See allowAnswerLater.
+		AnswerLater bool `json:"answer_later"`
 	}
 	if err := json.Unmarshal(rawBody, &req); err != nil {
 		h.writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -1035,7 +1042,10 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate intake question answers.
-	answers, err := h.validateAnswers(w, r, et.ID, loc, req.Answers)
+	if req.AnswerLater && !h.allowAnswerLater(w, r, et) {
+		return // allowAnswerLater already wrote the error response
+	}
+	answers, answersPending, err := h.validateAnswers(w, r, et.ID, loc, req.Answers, req.AnswerLater)
 	if err != nil {
 		return // validateAnswers already wrote the error response
 	}
@@ -1160,6 +1170,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 			Locale:       i18n.Resolve("", req.Language).Code,
 		},
 		Answers:             answers,
+		AnswersPending:      answersPending,
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
@@ -1670,6 +1681,7 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 		LocationValue:     b.LocationValue,
 		BaseURL:           h.publicURL(),
 		Locale:            i18n.Get(in.OrganizerLocale),
+		AnswersPending:    b.AnswersPending,
 	}
 	h.applyBranding(ctx, &bData)
 	// Every assigned host attends (Group books several; round-robin/Normal one).
@@ -1715,6 +1727,7 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 			AmountPaidCents:    b.AmountPaidCents,
 			AmountPaidCurrency: b.AmountPaidCurrency,
 			BaseURL:            bData.BaseURL,
+			AnswersPending:     b.AnswersPending,
 		}); err != nil {
 			h.logger.Error("enqueue booking.created webhook", "error", err, "booking_id", b.ID)
 		}
@@ -1730,7 +1743,8 @@ func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConf
 	bData.HostName, bData.HostEmail = primaryHost(hosts).Name, primaryHost(hosts).Email
 	h.applyInviteDelivery(mailCtx, &bData, b.InviteDelivery, b.HostID)
 	bData.ICSSequence = int(b.UpdatedAt.Unix())
-	if primaryPrefs.NotifyConfirmation {
+	// Pending answers are asked for in this email, so it goes out whatever the preference.
+	if primaryPrefs.NotifyConfirmation || b.AnswersPending {
 		if err := sendWithRetry(mailCtx, h.logger, b.ID, "attendee", func() error {
 			return mailer.SendConfirmationToAttendee(mailCtx, h.mailer, bData)
 		}); err != nil {

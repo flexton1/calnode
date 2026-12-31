@@ -44,6 +44,35 @@ type bookQuestion struct {
 	// DefaultCountryCode ("+48") is shown as the phone field's placeholder, so the
 	// attendee knows a national number is fine. Phone questions only (#260).
 	DefaultCountryCode string
+	// Value prefills the field with an answer given earlier. Set only on the answers page.
+	Value string
+}
+
+// loadBookQuestions returns an event type's intake questions in display order. Questions
+// read before an error are returned with it.
+func (h *Handler) loadBookQuestions(ctx context.Context, eventTypeID string) ([]bookQuestion, error) {
+	rows, err := h.db.QueryContext(ctx, `
+		SELECT id, label, type, COALESCE(options, '[]'), required, COALESCE(default_country_code, '')
+		FROM event_type_questions
+		WHERE event_type_id = ?
+		ORDER BY position`, eventTypeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var questions []bookQuestion
+	for rows.Next() {
+		var q bookQuestion
+		var optJSON string
+		if err := rows.Scan(&q.ID, &q.Label, &q.QType, &optJSON, &q.Required, &q.DefaultCountryCode); err != nil {
+			return questions, err
+		}
+		if err := json.Unmarshal([]byte(optJSON), &q.Options); err != nil || q.Options == nil {
+			q.Options = []string{}
+		}
+		questions = append(questions, q)
+	}
+	return questions, rows.Err()
 }
 
 type bookPageData struct {
@@ -518,32 +547,9 @@ func (h *Handler) BookPage(w http.ResponseWriter, r *http.Request) {
 	}
 	accentColor = accentOrDefault(accentColor)
 
-	// Load active intake questions.
-	var questions []bookQuestion
-	qRows, qErr := h.db.QueryContext(r.Context(), `
-		SELECT id, label, type, COALESCE(options, '[]'), required, COALESCE(default_country_code, '')
-		FROM event_type_questions
-		WHERE event_type_id = ?
-		ORDER BY position`, etID)
-	if qErr == nil {
-		defer qRows.Close()
-		for qRows.Next() {
-			var q bookQuestion
-			var optJSON string
-			var req int
-			if err := qRows.Scan(&q.ID, &q.Label, &q.QType, &optJSON, &req, &q.DefaultCountryCode); err != nil {
-				h.logger.ErrorContext(r.Context(), "book page: scan question", "error", err)
-				continue
-			}
-			q.Required = req != 0
-			if err := json.Unmarshal([]byte(optJSON), &q.Options); err != nil || q.Options == nil {
-				q.Options = []string{}
-			}
-			questions = append(questions, q)
-		}
-		if err := qRows.Err(); err != nil {
-			h.logger.ErrorContext(r.Context(), "book page: questions query", "error", err)
-		}
+	questions, err := h.loadBookQuestions(r.Context(), etID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "book page: questions", "error", err)
 	}
 
 	// Resolve the host face(s) by routing mode; fall back to the event-type owner

@@ -185,5 +185,14 @@
   "directory_empty": "Niente da prenotare al momento.",
   "directory_members": "Membri del team",
   "directory_person_subtitle": "Prenota del tempo con %s",
-  "directory_team_subtitle": "Prenota del tempo con il team %s"
+  "directory_team_subtitle": "Prenota del tempo con il team %s",
+
+  "answers_title": "Alcune domande prima della chiamata",
+  "answers_intro": "La chiamata è prenotata. Rispondi a queste brevi domande per aiutarci a prepararla.",
+  "answers_open": "Rispondi alle domande",
+  "answers_submit": "Invia le risposte",
+  "answers_done_title": "Grazie",
+  "answers_done_text": "Abbiamo ricevuto le tue risposte. A presto.",
+  "answers_failed_error": "Non è stato possibile inviare le risposte. Riprova.",
+  "email_answers_lead": "Prima della chiamata, rispondi ad alcune brevi domande:"
 }

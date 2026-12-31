@@ -185,5 +185,14 @@
   "directory_empty": "Rien à réserver pour le moment.",
   "directory_members": "Membres de l'équipe",
   "directory_person_subtitle": "Réservez du temps avec %s",
-  "directory_team_subtitle": "Réservez du temps avec l'équipe %s"
+  "directory_team_subtitle": "Réservez du temps avec l'équipe %s",
+
+  "answers_title": "Quelques questions avant votre appel",
+  "answers_intro": "Votre appel est réservé. Merci de répondre à ces quelques questions pour que nous puissions le préparer.",
+  "answers_open": "Répondre aux questions",
+  "answers_submit": "Envoyer les réponses",
+  "answers_done_title": "Merci",
+  "answers_done_text": "Nous avons bien reçu vos réponses. À bientôt.",
+  "answers_failed_error": "Impossible d'envoyer vos réponses. Veuillez réessayer.",
+  "email_answers_lead": "Avant l'appel, merci de répondre à quelques questions :"
 }

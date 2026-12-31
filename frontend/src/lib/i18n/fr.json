@@ -1962,6 +1962,8 @@
 			"answersInHostEmailHint": "L'e-mail de nouvelle réservation envoyé à chaque hôte contient les réponses du participant aux questions du formulaire, pour les avoir sous la main avant la réunion. Seuls les hôtes les reçoivent : les e-mails du participant ne les contiennent jamais. Désactivé par défaut, car les réponses peuvent contenir des données personnelles.",
 			"answersInCalendarEvent": "Inclure les réponses au questionnaire dans l'événement du calendrier",
 			"answersInCalendarEventHint": "La description de l'événement dans le calendrier de chaque hôte contient les réponses du participant. Si l'invitation est envoyée par le calendrier de l'hôte, le participant les y voit aussi. S'applique aux nouvelles réservations. Désactivé par défaut, car les réponses peuvent contenir des données personnelles.",
+			"answersLater": "Laisser les applications connectées réserver d'abord et poser les questions par e-mail",
+			"answersLaterHint": "Les applications qui réservent via l'API, comme Unibox, peuvent réserver sans les réponses obligatoires. L'e-mail de confirmation contient alors un lien vers les questions. La page de réservation les pose toujours. Les webhooks au format Calendly sont envoyés une fois les réponses reçues.",
 			"addReminder": "+ Ajouter un rappel",
 			"customMessages": "Messages personnalisés",
 			"customMessagesHint": "Ajoutez une note facultative à la fin de chaque type d'e-mail.",

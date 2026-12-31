@@ -347,6 +347,7 @@
 	let reminders = $state<number[]>([]);
 	let answersInHostEmail = $state(false);
 	let answersInCalendarEvent = $state(false);
+	let answersLater = $state(false);
 	let acceptance = $state(acceptanceForm());
 	let acceptanceReadingPhotos = $state(false);
 	let msg_confirmation = $state('');
@@ -408,6 +409,7 @@
 			reminders = et.reminders ?? [];
 			answersInHostEmail = et.answers_in_host_email ?? false;
 			answersInCalendarEvent = et.answers_in_calendar_event ?? false;
+			answersLater = et.answers_later ?? false;
 			acceptance = acceptanceForm(et);
 			if (et.routing_mode === 'round_robin') { hostScope = 'people'; staffing = 'rotate'; }
 			else if (et.routing_mode === 'collective') { hostScope = 'people'; staffing = 'together'; }
@@ -505,6 +507,7 @@
 				reminders,
 				answers_in_host_email: answersInHostEmail,
 				answers_in_calendar_event: answersInCalendarEvent,
+				answers_later: answersLater,
 				...acceptancePatch(acceptance, et),
 				// Not `|| null`: this form always saves the whole page state, so a blanked
 				// field must send '' to actually clear it. The API treats null as "leave
@@ -1247,6 +1250,11 @@
 				<Label for="answers-in-calendar-event" class="cursor-pointer font-normal">{$t('eventTypeEditor.notifications.answersInCalendarEvent')}</Label>
 			</div>
 			<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.notifications.answersInCalendarEventHint')}</p>
+			<div class="flex items-center gap-2 pt-2">
+				<Checkbox id="answers-later" bind:checked={answersLater} />
+				<Label for="answers-later" class="cursor-pointer font-normal">{$t('eventTypeEditor.notifications.answersLater')}</Label>
+			</div>
+			<p class="text-xs text-muted-foreground">{$t('eventTypeEditor.notifications.answersLaterHint')}</p>
 		</div>
 
 		<!-- Custom messages -->

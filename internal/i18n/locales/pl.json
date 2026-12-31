@@ -190,5 +190,14 @@
   "directory_empty": "Brak dostępnych wydarzeń do zarezerwowania.",
   "directory_members": "Członkowie zespołu",
   "directory_person_subtitle": "Zarezerwuj spotkanie z użytkownikiem %s",
-  "directory_team_subtitle": "Zarezerwuj spotkanie z zespołem %s"
+  "directory_team_subtitle": "Zarezerwuj spotkanie z zespołem %s",
+
+  "answers_title": "Kilka pytań przed rozmową",
+  "answers_intro": "Rozmowa jest zarezerwowana. Prosimy o odpowiedź na te krótkie pytania, abyśmy mogli się przygotować.",
+  "answers_open": "Odpowiedz na pytania",
+  "answers_submit": "Wyślij odpowiedzi",
+  "answers_done_title": "Dziękujemy",
+  "answers_done_text": "Otrzymaliśmy odpowiedzi. Do zobaczenia.",
+  "answers_failed_error": "Nie udało się wysłać odpowiedzi. Spróbuj ponownie.",
+  "email_answers_lead": "Przed rozmową prosimy o odpowiedź na kilka krótkich pytań:"
 }

@@ -75,7 +75,9 @@ var htmlConfirmOrg = content(`{{define "content"}}
 <tr>` + labelTD + `{{.T "email_label_when"}}</td>` + valueTD + `{{.WhenFmt}}</td></tr>
 {{if .LocationValue}}<tr>` + labelTD + `{{.T "email_label_location"}}</td><td style="padding:5px 0;vertical-align:top;word-break:break-word;">{{.LocationValue}}</td></tr>{{end}}
 {{template "cardClose" .}}
-{{template "mngBtn" .}}
+{{if .AnswersURL}}<p style="margin:0 0 10px;">{{.T "email_answers_lead"}}</p>
+<a href="{{.AnswersURL}}" style="display:block;text-align:center;text-decoration:none;background:#18181b;color:#ffffff;font-size:14px;font-weight:500;padding:11px 16px;border-radius:8px;margin-bottom:20px;">{{.T "answers_open"}}</a>
+{{end}}{{template "mngBtn" .}}
 {{template "calBtns" .}}
 {{template "ref" .}}
 {{template "note" .}}

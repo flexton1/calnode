@@ -10,6 +10,8 @@ const (
 	FormatCalendly      = "calendly"
 	EventBookingCreated = "booking.created"
 	EventInviteeCreated = "invitee.created"
+	// EventBookingAnswered fires when an attendee answers the intake questions after booking.
+	EventBookingAnswered = "booking.answered"
 )
 
 // These types describe the invitee.created body, including the nullable fields

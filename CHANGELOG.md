@@ -125,6 +125,15 @@ exact tag (`ghcr.io/calnode/calnode:0.1.0`) if you need stability between upgrad
   email option because an attendee invited by the host's calendar sees the description too.
   It applies to events created from then on; existing events are not rewritten. Migration
   `00084` adds the column.
+- **Answer the intake questions later.** A per-event-type option (Notifications tab,
+  `answers_later`, off by default) lets an API client book with `"answer_later": true` and no
+  required answers, for bookings agreed in a chat. It needs an API key of the event type's
+  owner or an administrator; the booking page still asks everything. The confirmation email
+  links to `/manage/{token}/answers`, and is sent for these bookings even when the host
+  turned confirmations off. Bookings show `answers_pending` until the answers are in. Then
+  the new `booking.answered` webhook fires and Google calendar events that list the answers
+  are updated. Calendly-format webhooks receive the booking only at that point, because their
+  receivers read the answers from it. Migration `00090` adds the columns.
 - **German without du or Sie (`de-x-neutral`).** An opt-in wording variant of the German
   booker catalogue that addresses nobody: "Tag auswählen" rather than "Wählen Sie einen
   Tag". It is for operators whose own site is informal, where the formal widget stands out
