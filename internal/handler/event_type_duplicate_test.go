@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"testing"
 
@@ -42,6 +43,7 @@ type duplicateResponse struct {
 	PriceCents          int     `json:"price_cents"`
 	Currency            string  `json:"currency"`
 	Reminders           []int   `json:"reminders"`
+	ReminderMinutes     []int   `json:"reminder_minutes"`
 }
 
 // duplicate POSTs /v1/event-types/{slug}/duplicate and returns the recorder.
@@ -105,8 +107,9 @@ func seedRichEventType(t *testing.T, database *sql.DB, ownerID, memberID string)
 		INSERT INTO availability_rules (id, user_id, event_type_id, day_of_week, start_time, end_time)
 		VALUES ('ar2', ?, NULL, 2, '13:00', '17:00')`, ownerID)
 
-	mustExec(t, database, `INSERT INTO event_type_reminders (id, event_type_id, hours_before) VALUES ('r1', 'src', 24)`)
-	mustExec(t, database, `INSERT INTO event_type_reminders (id, event_type_id, hours_before) VALUES ('r2', 'src', 2)`)
+	mustExec(t, database, `UPDATE event_types SET reminders_configured = 1 WHERE id = 'src'`)
+	mustExec(t, database, `INSERT INTO event_type_reminders (id, event_type_id, minutes_before)
+		VALUES ('r1', 'src', 1440), ('r2', 'src', 120), ('r3', 'src', 30)`)
 
 	// A booking on the source, to prove history is not copied.
 	mustExec(t, database, `
@@ -337,13 +340,16 @@ func TestDuplicateEventType_copiesTheRowAndEveryChildDataset(t *testing.T) {
 	if len(got.Reminders) != 2 || got.Reminders[0] != 2 || got.Reminders[1] != 24 {
 		t.Errorf("reminders in the response: got %v; want [2 24]", got.Reminders)
 	}
+	if !slices.Equal(got.ReminderMinutes, []int{1440, 120, 30}) {
+		t.Errorf("reminder minutes in the response: got %v; want [1440 120 30]", got.ReminderMinutes)
+	}
 	var reminderCount int
 	if err := database.QueryRow(
 		`SELECT COUNT(*) FROM event_type_reminders WHERE event_type_id = ?`, got.ID).Scan(&reminderCount); err != nil {
 		t.Fatalf("count copied reminders: %v", err)
 	}
-	if reminderCount != 2 {
-		t.Errorf("copied reminders: got %d; want 2", reminderCount)
+	if reminderCount != 3 {
+		t.Errorf("copied reminders: got %d; want 3", reminderCount)
 	}
 
 	// ── bookings are NOT copied ───────────────────────────────────────────────
@@ -534,22 +540,22 @@ func TestDuplicateEventType_copiesEveryEmailTemplateColumn(t *testing.T) {
 	}
 
 	// The reminder schedule is the other half of that requirement, and it IS a table.
-	var hours []int
+	var minutes []int
 	rows, err := database.Query(
-		`SELECT hours_before FROM event_type_reminders WHERE event_type_id = ? ORDER BY hours_before`, got.ID)
+		`SELECT minutes_before FROM event_type_reminders WHERE event_type_id = ? ORDER BY minutes_before`, got.ID)
 	if err != nil {
 		t.Fatalf("read copied reminders: %v", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var hb int
-		if err := rows.Scan(&hb); err != nil {
+		var offset int
+		if err := rows.Scan(&offset); err != nil {
 			t.Fatalf("scan reminder: %v", err)
 		}
-		hours = append(hours, hb)
+		minutes = append(minutes, offset)
 	}
-	if len(hours) != 2 || hours[0] != 2 || hours[1] != 24 {
-		t.Errorf("copied reminder schedule: got %v; want [2 24]", hours)
+	if len(minutes) != 3 || minutes[0] != 30 || minutes[1] != 120 || minutes[2] != 1440 {
+		t.Errorf("copied reminder schedule: got %v; want [30 120 1440]", minutes)
 	}
 }
 
@@ -631,6 +637,7 @@ func TestDuplicateEventType_handlesEveryEventTypeColumn(t *testing.T) {
 		"acceptance_cancel_after_minutes": true, "acceptance_daytime_only": true,
 		"msg_acceptance": true, "msg_acceptance_html": true, "subj_acceptance": true,
 		"redirect_url": true, "redirect_with_booking_id": true,
+		"reminders_configured": true,
 	}
 	// Deliberately not inherited, with the reason.
 	notInherited := map[string]string{

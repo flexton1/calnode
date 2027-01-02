@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/mailer"
+	"github.com/calnode/calnode/internal/reminder"
 	"github.com/calnode/calnode/internal/webhook"
 	"github.com/calnode/calnode/internal/worker"
 )
@@ -130,10 +132,192 @@ func TestWorker_reminderFiresBookingReminderWebhook(t *testing.T) {
 		"start_at":        start,
 		"location_value":  "+48 500 000 000",
 		"hours_before":    float64(2),
+		"minutes_before":  float64(120),
 	} {
 		if d[k] != want {
 			t.Errorf("data[%q] = %v; want %v", k, d[k], want)
 		}
+	}
+}
+
+func TestWorker_sendsHalfHourReminderForCurrentSlot(t *testing.T) {
+	database, svc := setup(t)
+	start := seedReminderBooking(t, database, svc, 2)
+	oldStart, err := time.Parse(time.RFC3339, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`DELETE FROM jobs WHERE id = 'job-rw-1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id      string
+		offset  int
+		startAt string
+	}{
+		{"stale-slot", 30, oldStart.Add(time.Hour).Format(time.RFC3339)},
+		{"removed-offset", 45, start},
+		{"half-hour", 30, start},
+	} {
+		if _, err := database.Exec(`
+			INSERT INTO jobs (id, type, payload, run_at)
+			VALUES (?, 'reminder.send', json_object('booking_id', 'bk-rw', 'minutes_before', ?, 'start_at', ?), ?)`,
+			tc.id, tc.offset, tc.startAt, time.Now().UTC().Add(-time.Second).Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := &captureMailer{}
+	reminderWorker(database, svc, m).Poll(t.Context())
+	if len(m.sent) != 1 {
+		t.Fatalf("emails = %d, want 1", len(m.sent))
+	}
+	deliveries := reminderDeliveries(t, database)
+	if len(deliveries) != 1 {
+		t.Fatalf("booking.reminder deliveries = %d, want 1", len(deliveries))
+	}
+	if got := deliveries[0].data["minutes_before"]; got != float64(30) {
+		t.Errorf("minutes_before = %v, want 30", got)
+	}
+	if _, exists := deliveries[0].data["hours_before"]; exists {
+		t.Error("30-minute webhook includes a whole-hour offset")
+	}
+}
+
+func TestWorker_skippedReminderCanBeRestored(t *testing.T) {
+	database, svc := setup(t)
+	start, err := time.Parse(time.RFC3339, seedReminderBooking(t, database, svc, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`DELETE FROM jobs WHERE id = 'job-rw-1'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	withTransaction := func(change func(*sql.Tx) error) {
+		t.Helper()
+		tx, err := database.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback() //nolint:errcheck
+		if err := change(tx); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withTransaction(func(tx *sql.Tx) error {
+		return reminder.ScheduleBooking(ctx, tx, "et-rw", "bk-rw", start, start.Add(-30*time.Minute))
+	})
+	var jobID string
+	if err := database.QueryRow(`SELECT id FROM jobs WHERE type = 'reminder.send'`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	// A schedule change before a claimed reminder is delivered can leave the worker
+	// holding an obsolete job. Leave that job queued here so Poll sees this state.
+	if _, err := database.Exec(`UPDATE event_types SET reminders_configured = 1 WHERE id = 'et-rw'`); err != nil {
+		t.Fatal(err)
+	}
+	m := &captureMailer{}
+	w := reminderWorker(database, svc, m)
+	w.Poll(ctx)
+	var status string
+	if err := database.QueryRow(`SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&status); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("obsolete reminder still exists with status %q, query error %v", status, err)
+	}
+	if len(m.sent) != 0 || len(reminderDeliveries(t, database)) != 0 {
+		t.Fatal("obsolete reminder was delivered")
+	}
+
+	withTransaction(func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE event_types SET reminders_configured = 0 WHERE id = 'et-rw'`); err != nil {
+			return err
+		}
+		return reminder.ReconcileEventType(ctx, tx, "et-rw", reminder.DefaultSchedule(), start.Add(-30*time.Minute))
+	})
+	w.Poll(ctx)
+	if err := database.QueryRow(`SELECT status FROM jobs WHERE id = ?`, jobID).Scan(&status); err != nil || status != "done" {
+		t.Fatalf("restored reminder status = %q, error %v; want done", status, err)
+	}
+	if len(m.sent) != 1 || len(reminderDeliveries(t, database)) != 1 {
+		t.Fatal("restored reminder must send one email and enqueue one webhook")
+	}
+}
+
+func TestWorker_doesNotClaimReplacedReminderFromPreviousSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		oldAttempts    int
+		replacementDue time.Duration
+	}{
+		{name: "fresh retry budget", oldAttempts: 2, replacementDue: -time.Second},
+		{name: "new schedule", replacementDue: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, svc := setup(t)
+			start := seedReminderBooking(t, database, svc, 2)
+			jobID := fmt.Sprintf("reminder.send|bk-rw|30|%s", start)
+			payload, err := json.Marshal(reminder.JobPayload{BookingID: "bk-rw", MinutesBefore: 30, StartAt: start})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			if _, err := database.Exec(`UPDATE jobs SET id = ?, payload = ?, attempts = ?, run_at = ? WHERE id = 'job-rw-1'`,
+				jobID, string(payload), tc.oldAttempts, now.Add(-time.Minute).Format(time.RFC3339)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Exec(`INSERT INTO jobs (id, type, payload, run_at) VALUES ('replace', 'test.replace', '{}', ?)`,
+				now.Add(-2*time.Minute).Format(time.RFC3339)); err != nil {
+				t.Fatal(err)
+			}
+			m := &flakyMailer{fail: 1}
+			w := reminderWorker(database, svc, m)
+			w.RegisterHandler("test.replace", func(ctx context.Context, _ string) error {
+				tx, err := database.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback() //nolint:errcheck
+				if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, jobID); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO jobs (id, type, payload, run_at) VALUES (?, 'reminder.send', ?, ?)`,
+					jobID, string(payload), now.Add(tc.replacementDue).Format(time.RFC3339)); err != nil {
+					return err
+				}
+				return tx.Commit()
+			})
+			checkJob := func(id, wantStatus string, wantAttempts int) {
+				t.Helper()
+				var status string
+				var attempts int
+				if err := database.QueryRow(`SELECT status, attempts FROM jobs WHERE id = ?`, id).Scan(&status, &attempts); err != nil {
+					t.Fatal(err)
+				}
+				if status != wantStatus || attempts != wantAttempts {
+					t.Fatalf("job %s status = %s, attempts = %d; want %s, %d", id, status, attempts, wantStatus, wantAttempts)
+				}
+			}
+
+			w.Poll(t.Context())
+			checkJob("replace", "done", 1)
+			checkJob(jobID, "pending", 0)
+			if m.fail != 1 {
+				t.Fatal("worker attempted delivery using a previous snapshot")
+			}
+
+			if _, err := database.Exec(`UPDATE jobs SET run_at = ? WHERE id = ?`,
+				now.Add(-time.Second).Format(time.RFC3339), jobID); err != nil {
+				t.Fatal(err)
+			}
+			w.Poll(t.Context())
+			checkJob(jobID, "pending", 1)
+			if m.fail != 0 {
+				t.Fatal("worker did not attempt the replacement when it was due")
+			}
+		})
 	}
 }
 

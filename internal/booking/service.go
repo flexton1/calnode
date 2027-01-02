@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/calnode/calnode/internal/db"
+	"github.com/calnode/calnode/internal/reminder"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -156,14 +157,18 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	if inviteDelivery == "" {
 		inviteDelivery = InviteByCalendar
 	}
+	paymentStatus := "none"
+	if p.PaymentRequired {
+		paymentStatus = "pending"
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO bookings
 		  (id, event_type_id, host_id, start_at, end_at, status, location_value, location_type,
-		   invite_delivery, availability_override_by, answers_pending, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, NULLIF(?, ''), ?, ?, ?)`,
+		   invite_delivery, availability_override_by, answers_pending, payment_status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
 		bookingID, p.EventTypeID, chosenHost, startStr, endStr, p.LocationValue, p.LocationType,
-		inviteDelivery, p.AvailabilityOverrideBy, p.AnswersPending, now, now)
+		inviteDelivery, p.AvailabilityOverrideBy, p.AnswersPending, paymentStatus, now, now)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, ErrDoubleBooked
@@ -204,6 +209,11 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 	if err := insertAnswers(ctx, tx, bookingID, p.Answers); err != nil {
 		return nil, err
 	}
+	if !p.PaymentRequired {
+		if err := reminder.ScheduleBooking(ctx, tx, p.EventTypeID, bookingID, p.StartAt, time.Now()); err != nil {
+			return nil, fmt.Errorf("booking: schedule reminders: %w", err)
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("booking: commit: %w", err)
@@ -220,12 +230,47 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*Booking, error) 
 		LocationValue:  p.LocationValue,
 		LocationType:   p.LocationType,
 		InviteDelivery: inviteDelivery,
+		PaymentStatus:  paymentStatus,
 		AnswersPending: p.AnswersPending,
 		CreatedAt:      nowT,
 		UpdatedAt:      nowT,
 
 		AvailabilityOverrideBy: p.AvailabilityOverrideBy,
 	}, nil
+}
+
+// ConfirmPayment records a successful checkout and schedules reminders for the
+// held slot atomically. A nil booking indicates that no pending payment matched.
+func (s *Service) ConfirmPayment(ctx context.Context, bookingID, paymentRef string, amountCents int, currency string) (*Booking, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("booking: confirm payment: begin transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE bookings SET payment_status = 'paid', payment_ref = ?,
+		    amount_paid_cents = ?, amount_paid_currency = ?
+		WHERE id = ? AND payment_status = 'pending'`, paymentRef, amountCents, currency, bookingID)
+	if err != nil {
+		return nil, fmt.Errorf("booking: confirm payment: update: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, nil
+	}
+	b, err := scanBooking(tx.QueryRowContext(ctx, `SELECT `+bookingColumns+` FROM bookings WHERE id = ?`, bookingID))
+	if err != nil {
+		return nil, err
+	}
+	if b.Status == "confirmed" {
+		if err := reminder.ScheduleBooking(ctx, tx, b.EventTypeID, b.ID, b.StartAt, time.Now()); err != nil {
+			return nil, fmt.Errorf("booking: schedule paid reminders: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("booking: confirm payment: commit: %w", err)
+	}
+	return b, nil
 }
 
 // ErrAnswersNotPending means the booking is not waiting for intake answers: they were
@@ -623,6 +668,11 @@ func (s *Service) Reschedule(ctx context.Context, bookingID string, newStart, ne
 			return nil, ErrDoubleBooked
 		}
 		return nil, fmt.Errorf("booking: reschedule update: %w", err)
+	}
+	if !b.StartAt.Equal(newStart) && (b.PaymentStatus == "none" || b.PaymentStatus == "paid") {
+		if err := reminder.MoveBooking(ctx, tx, b.EventTypeID, bookingID, newStart, time.Now()); err != nil {
+			return nil, fmt.Errorf("booking: reschedule reminders: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

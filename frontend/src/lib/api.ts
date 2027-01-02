@@ -91,7 +91,8 @@ export type EventType = {
 	msg_reminder?: string;
 	/** Overrides the conversational assistant's opening chat line; unset = built-in translated default. */
 	msg_greeting?: string;
-	reminders: number[]; // hours_before values
+	/** Effective reminder lead times, in minutes. An empty list disables reminders. */
+	reminder_minutes: number[];
 	/** Check whether the guest accepted the calendar invite and email them if not. */
 	acceptance_enabled: boolean;
 	/** Minutes: the first counts from the booking, each later one from the nudge before. */

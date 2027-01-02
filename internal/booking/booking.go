@@ -113,6 +113,8 @@ type CreateParams struct {
 	Answers       []Answer
 	// AnswersPending records that required answers are missing and will follow.
 	AnswersPending bool
+	// PaymentRequired holds the slot without reminders until payment is confirmed.
+	PaymentRequired bool
 	// MaxActivePerInvitee caps how many active (upcoming, non-cancelled) bookings
 	// the organizer's email may already hold for this event type. 0 = unlimited.
 	MaxActivePerInvitee int

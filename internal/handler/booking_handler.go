@@ -23,7 +23,6 @@ import (
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/slots"
-	"github.com/calnode/calnode/internal/uid"
 	"github.com/calnode/calnode/internal/webhook"
 	"github.com/calnode/calnode/internal/zoom"
 )
@@ -616,7 +615,7 @@ func (h *Handler) loadBookableEventType(ctx context.Context, slug string) (*book
 
 // createBookingForSlug is the shared public booking-creation path for one event-type slug:
 // look up the (active) event type, validate intake answers, resolve the host pool, persist,
-// and fire the side effects (calendar/email/webhook/reminders) in the background. Returns the
+// and fire the calendar, email, and webhook side effects in the background. Returns the
 // booking. Shared by the MCP create_booking tool and the conversational booking assistant —
 // no parallel code path. Errors are raw (errEventTypeNotFound, *answerError,
 // booking.ErrDoubleBooked, booking.ErrBookingLimitReached, errNoHostAvailable) for callers to
@@ -1171,6 +1170,7 @@ func (h *Handler) CreateBooking(w http.ResponseWriter, r *http.Request) {
 		},
 		Answers:             answers,
 		AnswersPending:      answersPending,
+		PaymentRequired:     et.PriceCents > 0,
 		MaxActivePerInvitee: et.MaxActiveBookings,
 		MaxBookingsPerHour:  maxBookingsPerEmailPerHour,
 		InviteDelivery:      et.InviteDelivery,
@@ -1644,15 +1644,14 @@ func sendWithRetry(ctx context.Context, logger *slog.Logger, bookingID, who stri
 // dispatchCalendarBudget bounds the calendar phase of dispatchBookingConfirmation (link
 // minting plus every host's event); dispatchMailBudget bounds the email phase. They are
 // separate so that a stalled SMTP server (its dial alone may take defaultSMTPTimeout,
-// 30s, per attempt) can no longer starve the hosts' calendar events, the webhook or the
-// reminders, which all used to share one 30s deadline and ran after the emails.
+// 30s, per attempt) can no longer starve the hosts' calendar events or the webhook.
 var (
 	dispatchCalendarBudget = 30 * time.Second
 	dispatchMailBudget     = 2 * time.Minute
 )
 
 // dispatchBookingConfirmation runs the post-create side effects for a booking:
-// reminder scheduling, calendar events on each assigned host's connected calendar
+// calendar events on each assigned host's connected calendar
 // (auto-generating a Meet/Teams link only when the host's provider natively matches the
 // platform), the booking.created webhook, and confirmation emails to attendee and hosts.
 // The DB-only, durable steps run before the slow external ones so they cannot be lost to
@@ -1661,11 +1660,6 @@ var (
 func (h *Handler) dispatchBookingConfirmation(b *booking.Booking, in bookingConfirmationInput) {
 	ctx, cancel := context.WithTimeout(context.Background(), dispatchCalendarBudget)
 	defer cancel()
-	// Reminder jobs are durable and need nothing from the calendar phase; queue them
-	// before anything that can stall.
-	if err := h.enqueueBookingReminders(ctx, b.EventTypeID, b.ID, b.StartAt); err != nil {
-		h.logger.Error("enqueue reminders", "error", err, "booking_id", b.ID)
-	}
 	if err := h.startAcceptanceChecks(ctx, b); err != nil {
 		h.logger.Error("start acceptance checks", "error", err, "booking_id", b.ID)
 	}
@@ -2577,143 +2571,4 @@ func (h *Handler) loadHostPrefs(ctx context.Context, hostID string) (hostPrefs, 
 	p.NotifyReschedule, p.NotifyReminder = nr != 0, nrm != 0
 	p.NotifyHostBooking, p.NotifyHostCancel, p.NotifyHostReschedule = nhb != 0, nhc != 0, nhr != 0
 	return p, nil
-}
-
-// reminderGrace is how far in the past a reminder's moment may be and still be sent.
-// It absorbs clock skew and job timing: a reminder due two minutes ago still goes out
-// on the next poll. Anything older is skipped, see reminderRunAt.
-const reminderGrace = 5 * time.Minute
-
-// reminderRunAt returns when the reminder hoursBefore hours before startAt should run,
-// and false when that moment passed more than reminderGrace ago. Such a reminder is
-// skipped, never sent late: a booking made five hours out with reminders [24, 2] would
-// otherwise get the 24-hour reminder ("tomorrow") right next to the confirmation email.
-// The confirmation already covers that window. A run_at inside the grace window is
-// clamped to now.
-func reminderRunAt(startAt time.Time, hoursBefore int, now time.Time) (time.Time, bool) {
-	runAt := startAt.UTC().Add(-time.Duration(hoursBefore) * time.Hour)
-	now = now.UTC()
-	if runAt.Before(now.Add(-reminderGrace)) {
-		return time.Time{}, false
-	}
-	if runAt.Before(now) {
-		runAt = now
-	}
-	return runAt, true
-}
-
-// enqueueReminder inserts a reminder.send job scheduled hoursBefore hours before startAt.
-// A reminder whose moment has already passed is skipped (reminderRunAt).
-func (h *Handler) enqueueReminder(ctx context.Context, bookingID string, startAt time.Time, hoursBefore int) error {
-	runAt, ok := reminderRunAt(startAt, hoursBefore, time.Now())
-	if !ok {
-		return nil
-	}
-
-	payload, err := json.Marshal(map[string]any{"booking_id": bookingID, "hours_before": hoursBefore})
-	if err != nil {
-		return fmt.Errorf("enqueue reminder: marshal payload: %w", err)
-	}
-
-	_, err = h.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
-		VALUES (?, 'reminder.send', ?, ?, 'pending', 0, 3)`,
-		uid.New(), string(payload), runAt.Format(time.RFC3339))
-	return err
-}
-
-// enqueueBookingReminders loads the event type's reminder list and enqueues one job per
-// entry. Falls back to a single 24-hour reminder when no explicit list is configured.
-func (h *Handler) enqueueBookingReminders(ctx context.Context, etID, bookingID string, startAt time.Time) error {
-	rows, err := h.db.QueryContext(ctx,
-		`SELECT hours_before FROM event_type_reminders WHERE event_type_id = ? ORDER BY hours_before DESC`, etID)
-	if err != nil {
-		return fmt.Errorf("enqueue booking reminders: %w", err)
-	}
-	defer rows.Close()
-
-	var hours []int
-	for rows.Next() {
-		var hb int
-		if err := rows.Scan(&hb); err != nil {
-			return fmt.Errorf("enqueue booking reminders: scan: %w", err)
-		}
-		hours = append(hours, hb)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	if len(hours) == 0 {
-		return h.enqueueReminder(ctx, bookingID, startAt, 24)
-	}
-	for _, hb := range hours {
-		if err := h.enqueueReminder(ctx, bookingID, startAt, hb); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// replaceReminderJobs atomically deletes all non-running reminder jobs for a
-// booking and inserts fresh ones based on the event type's configured reminder
-// list. Falls back to a single 24-hour reminder when no explicit list is set.
-// Reminders whose moment has already passed are skipped.
-func (h *Handler) replaceReminderJobs(ctx context.Context, bookingID, etID string, newStart time.Time) error {
-	// Load the hours list first (read-only, outside the write transaction).
-	rows, err := h.db.QueryContext(ctx,
-		`SELECT hours_before FROM event_type_reminders WHERE event_type_id = ? ORDER BY hours_before DESC`, etID)
-	if err != nil {
-		return fmt.Errorf("replace reminder jobs: load reminders: %w", err)
-	}
-	defer rows.Close()
-	var hours []int
-	for rows.Next() {
-		var hb int
-		if err := rows.Scan(&hb); err != nil {
-			return fmt.Errorf("replace reminder jobs: scan: %w", err)
-		}
-		hours = append(hours, hb)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(hours) == 0 {
-		hours = []int{24}
-	}
-
-	tx, err := h.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("replace reminder jobs: begin tx: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck
-
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM jobs
-		WHERE type = 'reminder.send'
-		  AND json_extract(payload, '$.booking_id') = ?
-		  AND status != 'running'`, bookingID); err != nil {
-		return fmt.Errorf("replace reminder jobs: delete: %w", err)
-	}
-
-	// A reschedule onto a nearer slot must not fire reminders whose moment has
-	// already passed, same as on create (reminderRunAt).
-	now := time.Now()
-	for _, hb := range hours {
-		runAt, ok := reminderRunAt(newStart, hb, now)
-		if !ok {
-			continue
-		}
-		payload, err := json.Marshal(map[string]any{"booking_id": bookingID, "hours_before": hb})
-		if err != nil {
-			return fmt.Errorf("replace reminder jobs: marshal payload: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
-			VALUES (?, 'reminder.send', ?, ?, 'pending', 0, 3)`,
-			uid.New(), string(payload), runAt.Format(time.RFC3339)); err != nil {
-			return fmt.Errorf("replace reminder jobs: insert: %w", err)
-		}
-	}
-	return tx.Commit()
 }

@@ -62,9 +62,11 @@ const (
 	FieldInviteDelivery  = "invite_delivery"
 )
 
-// FieldHoursBefore is not selectable: it describes the event (which reminder fired)
-// rather than the booking, so booking.reminder always carries it and nothing else does.
-const FieldHoursBefore = "hours_before"
+// Reminder offsets describe which reminder fired and are independent of field selection.
+const (
+	FieldHoursBefore   = "hours_before"
+	FieldMinutesBefore = "minutes_before"
+)
 
 // FieldNudgeNumber is the same for booking.acceptance_nudge: which nudge this is, from 1.
 const FieldNudgeNumber = "nudge_number"
@@ -148,10 +150,10 @@ type BookingPayload struct {
 	// declined or tentative; booking.acceptance_nudge carries needs-action or tentative, or
 	// nothing when the answer could not be read.
 	RSVPStatus string `json:"rsvp_status,omitempty"`
-	// HoursBefore is which configured reminder fired (the event type's hours_before);
-	// set on booking.reminder only, and always sent with it whatever the webhook's field
-	// selection, since a sender that fires at 24h and 2h has to tell them apart.
+	// HoursBefore is included for whole-hour reminders for existing webhook consumers.
 	HoursBefore int `json:"hours_before,omitempty"`
+	// MinutesBefore identifies the reminder offset, including subhour reminders.
+	MinutesBefore int `json:"minutes_before,omitempty"`
 	// NudgeNumber is which acceptance nudge this is, from 1; set on booking.acceptance_nudge
 	// only, and always sent with it, like HoursBefore.
 	NudgeNumber int `json:"nudge_number,omitempty"`
@@ -523,6 +525,9 @@ func buildData(bd enrichedBooking, fields []string) map[string]any {
 	}
 	if bd.core.HoursBefore > 0 {
 		out[FieldHoursBefore] = bd.core.HoursBefore
+	}
+	if bd.core.MinutesBefore > 0 {
+		out[FieldMinutesBefore] = bd.core.MinutesBefore
 	}
 	if bd.core.AnswersPending {
 		out[FieldAnswersPending] = true

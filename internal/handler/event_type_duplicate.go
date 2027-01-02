@@ -63,7 +63,7 @@ type eventTypeChildren struct {
 	questions []questionCopy
 	hosts     []hostCopy
 	rules     []availabilityRuleCopy
-	reminders []int // hours_before
+	reminders []int // minutes_before
 }
 
 // DuplicateEventType handles POST /v1/event-types/{slug}/duplicate.
@@ -147,7 +147,7 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 		  price_cents, currency, invite_delivery, display_order,
 		  answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, answers_later,
 		  acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
-		  msg_acceptance, msg_acceptance_html, subj_acceptance, category_id)
+		  msg_acceptance, msg_acceptance_html, subj_acceptance, category_id, reminders_configured)
 		SELECT
 		  ?, user_id, team_id, ?, name, description,
 		  duration_minutes, slot_interval_minutes,
@@ -161,7 +161,7 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 		  price_cents, currency, invite_delivery, display_order,
 		  answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, answers_later,
 		  acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
-		  msg_acceptance, msg_acceptance_html, subj_acceptance, category_id
+		  msg_acceptance, msg_acceptance_html, subj_acceptance, category_id, reminders_configured
 		FROM event_types WHERE id = ?`, newID, newSlug, srcID); err != nil {
 		h.logger.ErrorContext(r.Context(), "duplicate event type: copy row", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
@@ -186,11 +186,6 @@ func (h *Handler) DuplicateEventType(w http.ResponseWriter, r *http.Request) {
 	et, err := scanEventType(row)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "duplicate event type: fetch copy", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if err := h.loadReminders(r.Context(), newID, et); err != nil {
-		h.logger.ErrorContext(r.Context(), "duplicate event type: load reminders", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -301,18 +296,18 @@ func loadEventTypeChildren(ctx context.Context, tx *sql.Tx, srcID string) (*even
 	}
 
 	remRows, err := tx.QueryContext(ctx, `
-		SELECT hours_before FROM event_type_reminders
-		WHERE event_type_id = ? ORDER BY hours_before DESC`, srcID)
+		SELECT minutes_before FROM event_type_reminders
+		WHERE event_type_id = ? ORDER BY minutes_before DESC`, srcID)
 	if err != nil {
 		return nil, err
 	}
 	for remRows.Next() {
-		var hb int
-		if err := remRows.Scan(&hb); err != nil {
+		var minutes int
+		if err := remRows.Scan(&minutes); err != nil {
 			remRows.Close() // #nosec G104 -- already returning the scan error; nothing more actionable
 			return nil, err
 		}
-		c.reminders = append(c.reminders, hb)
+		c.reminders = append(c.reminders, minutes)
 	}
 	remRows.Close() // #nosec G104 -- rows already fully consumed; nothing actionable on close error
 	if err := remRows.Err(); err != nil {
@@ -350,10 +345,10 @@ func insertEventTypeChildren(ctx context.Context, tx *sql.Tx, newID string, c *e
 			return fmt.Errorf("copy availability rule: %w", err)
 		}
 	}
-	for _, hb := range c.reminders {
+	for _, minutes := range c.reminders {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO event_type_reminders (id, event_type_id, hours_before)
-			VALUES (?, ?, ?)`, uid.New(), newID, hb); err != nil {
+			INSERT INTO event_type_reminders (id, event_type_id, minutes_before)
+			VALUES (?, ?, ?)`, uid.New(), newID, minutes); err != nil {
 			return fmt.Errorf("copy reminder: %w", err)
 		}
 	}

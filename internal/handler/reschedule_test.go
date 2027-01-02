@@ -85,14 +85,12 @@ func TestRescheduleBooking_updatesReminderJob(t *testing.T) {
 	slug, _ := seedEventTypeHTTP(t, h, key)
 
 	bookStart := futureAt(10, 10, 0)
-	oldReminderAt := bookStart.Add(-24 * time.Hour)
+	oldReminderAt := bookStart.Add(-3 * time.Hour)
 	newStart := futureAt(13, 9, 0)
-	wantNewReminder := newStart.Add(-24 * time.Hour)
 
 	bookingID := createBookingViaHTTP(t, h, slug, bookStart.Format(time.RFC3339))
 
-	// Seed an old-format reminder job (no hours_before field) to verify that
-	// replaceReminderJobs correctly removes stale jobs of any payload format.
+	// Seed an old-format reminder job with no reminder offset.
 	oldPayload := fmt.Sprintf(`{"booking_id":%q}`, bookingID)
 	database.ExecContext(ctx, `
 		INSERT INTO jobs (id, type, payload, run_at, status, attempts, max_attempts)
@@ -104,38 +102,7 @@ func TestRescheduleBooking_updatesReminderJob(t *testing.T) {
 		t.Fatalf("reschedule: got %d — %s", rec.Code, rec.Body.String())
 	}
 
-	// replaceReminderJobs deletes old jobs and inserts fresh ones keyed by booking_id.
-	// Poll until a pending reminder job with the correct run_at appears.
-	var runAt string
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		database.QueryRowContext(ctx, `
-			SELECT run_at FROM jobs
-			WHERE type = 'reminder.send'
-			  AND json_extract(payload, '$.booking_id') = ?
-			  AND status = 'pending'`, bookingID).
-			Scan(&runAt)
-		if runAt != "" && runAt != oldReminderAt.Format(time.RFC3339) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	gotRunAt, err := time.Parse(time.RFC3339, runAt)
-	if err != nil {
-		t.Fatalf("parse job run_at %q: %v", runAt, err)
-	}
-	diff := gotRunAt.Sub(wantNewReminder)
-	if diff < -time.Minute || diff > time.Minute {
-		t.Errorf("reminder run_at = %s; want ~%s (±1m)", runAt, wantNewReminder.Format(time.RFC3339))
-	}
-
-	// Verify the old-format job was deleted.
-	var oldJobExists int
-	database.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE id = 'rem-test-job'`).Scan(&oldJobExists)
-	if oldJobExists != 0 {
-		t.Errorf("old reminder job 'rem-test-job' was not deleted by replaceReminderJobs")
-	}
+	assertReminderJobs(t, database, bookingID, newStart, 180, 30)
 }
 
 // ---------------------------------------------------------------------------

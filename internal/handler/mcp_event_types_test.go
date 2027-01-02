@@ -169,7 +169,7 @@ func TestMCPEventTypeUpdateRollsBackIfRemindersFail(t *testing.T) {
 	})
 	if _, err := f.db.Exec(`
 		CREATE TRIGGER fail_reminder_write BEFORE INSERT ON event_type_reminders
-		WHEN NEW.hours_before = 12 BEGIN SELECT RAISE(ABORT, 'test reminder write failure'); END`); err != nil {
+		WHEN NEW.minutes_before = 720 BEGIN SELECT RAISE(ABORT, 'test reminder write failure'); END`); err != nil {
 		t.Fatalf("create failing trigger: %v", err)
 	}
 	requireMCPManagementToolError(t, owner, "update_event_type", map[string]any{

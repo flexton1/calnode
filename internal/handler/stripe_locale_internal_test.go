@@ -114,11 +114,12 @@ func TestConfirmPaidBooking_usesAttendeeLocale(t *testing.T) {
 	// plumbing fix) without sending any email, so the only email in this test is the
 	// one confirmPaidBooking sends below.
 	b, err := h.bookingSvc.Create(context.Background(), booking.CreateParams{
-		EventTypeID: et.ID,
-		HostIDs:     []string{setupResp.UserID},
-		RoutingMode: "fixed",
-		StartAt:     time.Now().Add(48 * time.Hour).UTC(),
-		EndAt:       time.Now().Add(48*time.Hour + 30*time.Minute).UTC(),
+		EventTypeID:     et.ID,
+		HostIDs:         []string{setupResp.UserID},
+		RoutingMode:     "fixed",
+		PaymentRequired: true,
+		StartAt:         time.Now().Add(48 * time.Hour).UTC(),
+		EndAt:           time.Now().Add(48*time.Hour + 30*time.Minute).UTC(),
 		Organizer: booking.Attendee{
 			Name:         "Ana Attendee",
 			Email:        "ana@example.com",
@@ -130,11 +131,17 @@ func TestConfirmPaidBooking_usesAttendeeLocale(t *testing.T) {
 		t.Fatalf("bookingSvc.Create: %v", err)
 	}
 
-	// Simulate the pending-payment hold a real paid booking is created with (see
-	// CreateBooking's et.PriceCents > 0 branch) — confirmPaidBooking's conditional UPDATE
-	// requires payment_status = 'pending' to proceed.
-	if _, err := database.Exec(`UPDATE bookings SET payment_status = 'pending' WHERE id = ?`, b.ID); err != nil {
-		t.Fatalf("set pending: %v", err)
+	countReminders := func() int {
+		t.Helper()
+		var count int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'reminder.send'
+			AND json_extract(payload, '$.booking_id') = ?`, b.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if got := countReminders(); got != 0 {
+		t.Fatalf("pending payment has %d reminder jobs, want 0", got)
 	}
 
 	// Sanity: the locale really did land in booking_attendees (the earlier plumbing fix).
@@ -147,7 +154,14 @@ func TestConfirmPaidBooking_usesAttendeeLocale(t *testing.T) {
 		t.Fatalf("stored locale = %q, want \"es\" (test setup problem, not the fix under test)", storedLocale)
 	}
 
-	h.confirmPaidBooking(context.Background(), b.ID, "pi_test_123", 5000, "usd")
+	for range 2 {
+		if err := h.confirmPaidBooking(t.Context(), b.ID, "pi_test_123", 5000, "usd"); err != nil {
+			t.Fatal(err)
+		}
+		if got := countReminders(); got != 2 {
+			t.Fatalf("paid booking has %d reminder jobs, want 2", got)
+		}
+	}
 
 	// dispatchBookingConfirmation fires in a goroutine and sends both a host notification
 	// (always English by design — hosts are the operator, out of i18n scope) and the
@@ -169,5 +183,55 @@ func TestConfirmPaidBooking_usesAttendeeLocale(t *testing.T) {
 	}
 	if !strings.Contains(msg.Subject, "Reserva confirmada") {
 		t.Errorf("paid booking confirmation subject = %q, want the Spanish subject", msg.Subject)
+	}
+}
+
+type confirmationProbe chan string
+
+func (probe confirmationProbe) Send(_ context.Context, msg mailer.Message) error {
+	select {
+	case probe <- msg.Subject:
+	default:
+	}
+	return nil
+}
+
+func TestConfirmPaidBookingPreservesCancelledHold(t *testing.T) {
+	f := newSkipAvailabilityFixture(t)
+	probe := make(confirmationProbe, 2)
+	f.h.SetMailer(probe, "https://calnode.example.com")
+	ctx := t.Context()
+	start := time.Now().UTC().Add(24 * time.Hour)
+	b, err := f.h.bookingSvc.Create(ctx, booking.CreateParams{
+		EventTypeID:     f.etID,
+		HostIDs:         []string{f.ownerID},
+		StartAt:         start,
+		EndAt:           start.Add(30 * time.Minute),
+		PaymentRequired: true,
+		Organizer:       booking.Attendee{Name: "Attendee", Email: "attendee@example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.releaseUnpaidHold(ctx, b.ID)
+	if err := f.h.confirmPaidBooking(ctx, b.ID, "late-payment", 5000, "usd"); err != nil {
+		t.Fatal(err)
+	}
+	var status, payment, paymentRef string
+	var reminderJobs int
+	if err := f.db.QueryRowContext(ctx, `
+		SELECT status, payment_status, payment_ref, (
+			SELECT COUNT(*) FROM jobs WHERE type = 'reminder.send' AND json_valid(payload)
+				AND json_extract(payload, '$.booking_id') = bookings.id
+		) FROM bookings WHERE id = ?`, b.ID).Scan(&status, &payment, &paymentRef, &reminderJobs); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" || payment != "paid" || paymentRef != "late-payment" || reminderJobs != 0 {
+		t.Fatalf("late payment left %s booking, %s payment (%s), %d reminders", status, payment, paymentRef, reminderJobs)
+	}
+	select {
+	case subject := <-probe:
+		t.Fatalf("late payment triggered an email: %q", subject)
+	case <-time.After(200 * time.Millisecond):
 	}
 }

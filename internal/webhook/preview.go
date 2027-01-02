@@ -46,7 +46,8 @@ func SamplePayload(format, event string, fields []string) any {
 	case "booking.rsvp":
 		booking.core.RSVPStatus = "accepted"
 	case "booking.reminder":
-		booking.core.HoursBefore = 24
+		booking.core.HoursBefore = 3
+		booking.core.MinutesBefore = 180
 	case "booking.acceptance_nudge":
 		booking.core.RSVPStatus = "needs-action"
 		booking.core.NudgeNumber = 1

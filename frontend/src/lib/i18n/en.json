@@ -1957,7 +1957,7 @@
 		},
 		"notifications": {
 			"reminders": "Reminders",
-			"remindersHint": "Send attendees a reminder email before the meeting. Defaults to 24 hours before if none are set.",
+			"remindersHint": "By default, attendees get one reminder email 3 hours before the meeting and another 30 minutes before.",
 			"answersInHostEmail": "List intake answers in the host's booking email",
 			"answersInHostEmailHint": "The new-booking email to each host includes the attendee's answers to the intake questions, so they are at hand before the meeting. Only hosts receive them: the attendee's emails never include them. Off by default, because answers can contain personal details.",
 			"answersInCalendarEvent": "List intake answers in the calendar event",
@@ -2132,17 +2132,12 @@
 			"buttonText": "Book a call"
 		},
 		"reminders": {
-			"option": {
-				"1h": "1 hour before",
-				"2h": "2 hours before",
-				"4h": "4 hours before",
-				"8h": "8 hours before",
-				"12h": "12 hours before",
-				"24h": "24 hours before",
-				"48h": "2 days before",
-				"72h": "3 days before",
-				"168h": "1 week before"
-			}
+			"before": "{duration} before",
+			"label": "Reminder {number}",
+			"remove": "Remove reminder {number}",
+			"disabled": "Reminders are off for this event type.",
+			"emailRequired": "{settings} to send reminder emails.",
+			"emailSettings": "Set up email delivery"
 		},
 		"preview": {
 			"sampleAttendee": "Alex Johnson",

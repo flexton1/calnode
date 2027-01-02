@@ -21,7 +21,7 @@
 	import AcceptancePanel, { acceptanceForm, acceptancePatch } from '$lib/components/event-types/AcceptancePanel.svelte';
 	import EmbedPanel from '$lib/components/event-types/EmbedPanel.svelte';
 	import { ConfirmDialog } from '$lib/components/ui/confirm-dialog';
-	import { t, tr, localeTag } from '$lib/i18n';
+	import { t, tr, locale, localeTag } from '$lib/i18n';
 	import LinkedText from '$lib/i18n/linked-text.svelte';
 
 	// Ordered by expected usage. 'custom_video' is retired from the picker but the
@@ -333,18 +333,28 @@
 	}
 
 	// Notification / messaging state
-	const REMINDER_OPTIONS = $derived([
-		{ value: 1, label: $t('eventTypeEditor.reminders.option.1h') },
-		{ value: 2, label: $t('eventTypeEditor.reminders.option.2h') },
-		{ value: 4, label: $t('eventTypeEditor.reminders.option.4h') },
-		{ value: 8, label: $t('eventTypeEditor.reminders.option.8h') },
-		{ value: 12, label: $t('eventTypeEditor.reminders.option.12h') },
-		{ value: 24, label: $t('eventTypeEditor.reminders.option.24h') },
-		{ value: 48, label: $t('eventTypeEditor.reminders.option.48h') },
-		{ value: 72, label: $t('eventTypeEditor.reminders.option.72h') },
-		{ value: 168, label: $t('eventTypeEditor.reminders.option.168h') },
-	]);
-	let reminders = $state<number[]>([]);
+	const reminderPresets = [15, 30, 60, 120, 180, 240, 480, 720, 1440, 2880, 4320, 10080];
+	let reminderMinutes = $state<number[]>([]);
+	const reminderOptions = $derived([...new Set([...reminderPresets, ...(et?.reminder_minutes ?? [])])].sort((a, b) => a - b));
+
+	function reminderLabel(minutes: number): string {
+		let unit = 'minute';
+		let minutesPerUnit = 1;
+		if (minutes === 10080) {
+			unit = 'week';
+			minutesPerUnit = 10080;
+		} else if (minutes > 1440 && minutes % 1440 === 0) {
+			unit = 'day';
+			minutesPerUnit = 1440;
+		} else if (minutes % 60 === 0) {
+			unit = 'hour';
+			minutesPerUnit = 60;
+		}
+		const duration = new Intl.NumberFormat($locale, { style: 'unit', unit, unitDisplay: 'long' })
+			.format(minutes / minutesPerUnit);
+		return $t('eventTypeEditor.reminders.before', { duration });
+	}
+
 	let answersInHostEmail = $state(false);
 	let answersInCalendarEvent = $state(false);
 	let answersLater = $state(false);
@@ -406,7 +416,7 @@
 				currency: et.currency ?? 'usd',
 			};
 			priceMajor = ((et.price_cents ?? 0) / 100).toFixed(2);
-			reminders = et.reminders ?? [];
+			reminderMinutes = [...et.reminder_minutes];
 			answersInHostEmail = et.answers_in_host_email ?? false;
 			answersInCalendarEvent = et.answers_in_calendar_event ?? false;
 			answersLater = et.answers_later ?? false;
@@ -471,6 +481,9 @@
 			? savedHosts?.filter((host) => host.role !== 'rotation' && !hostIds.has(host.user_id)) ?? []
 			: [];
 		const updatedHosts = [...hosts, ...cohosts.map(({ user_id, role, priority }) => ({ user_id, role, priority }))];
+		const savedReminderMinutes = et.reminder_minutes;
+		const remindersChanged = reminderMinutes.length !== savedReminderMinutes.length ||
+			reminderMinutes.some((minutes, index) => minutes !== savedReminderMinutes[index]);
 		const editingSlug = et.slug;
 		etSaving = true;
 		try {
@@ -504,7 +517,7 @@
 				...(modeChanged ? { routing_mode: routingMode } : {}),
 				...(strategyChanged ? { rr_strategy: rrStrategy } : {}),
 				...(replaceHosts ? { hosts: updatedHosts } : {}),
-				reminders,
+				...(remindersChanged ? { reminder_minutes: reminderMinutes } : {}),
 				answers_in_host_email: answersInHostEmail,
 				answers_in_calendar_event: answersInCalendarEvent,
 				answers_later: answersLater,
@@ -1190,24 +1203,39 @@
 		<div>
 			<p class="mb-1 text-sm font-medium">{$t('eventTypeEditor.notifications.reminders')}</p>
 			<p class="mb-3 text-xs text-muted-foreground">{$t('eventTypeEditor.notifications.remindersHint')}</p>
+			{#if reminderMinutes.length > 0 && et?.email_ready === false}
+				<p class="mb-3 text-sm text-destructive">
+					<LinkedText
+						text={$t('eventTypeEditor.reminders.emailRequired')}
+						links={{ settings: {
+							href: `${base}/settings/email`,
+							text: $t('eventTypeEditor.reminders.emailSettings'),
+							class: 'underline'
+						} }}
+					/>
+				</p>
+			{/if}
 			<div class="space-y-2">
-				{#each reminders as hb, i}
+				{#each reminderMinutes as minutes, i}
 					<div class="flex items-center gap-2">
 						<Select.Root
 							type="single"
-							value={String(hb)}
+							value={String(minutes)}
 							onValueChange={(v) => {
 								if (!v) return;
-								const n = Number(v);
-								reminders = reminders.map((r, idx) => idx === i ? n : r);
+								reminderMinutes = reminderMinutes.map((value, index) => index === i ? Number(v) : value);
 							}}
 						>
-							<Select.Trigger class="w-full">
-								{REMINDER_OPTIONS.find((o) => o.value === hb)?.label ?? $t('common.select')}
+							<Select.Trigger class="w-full" aria-label={$t('eventTypeEditor.reminders.label', { number: i + 1 })}>
+								{reminderLabel(minutes)}
 							</Select.Trigger>
 							<Select.Content>
-								{#each REMINDER_OPTIONS as opt}
-									<Select.Item value={String(opt.value)} label={opt.label}>{opt.label}</Select.Item>
+								{#each reminderOptions as option}
+									<Select.Item
+										value={String(option)}
+										label={reminderLabel(option)}
+										disabled={option !== minutes && reminderMinutes.includes(option)}
+									/>
 								{/each}
 							</Select.Content>
 						</Select.Root>
@@ -1215,21 +1243,23 @@
 							type="button"
 							variant="ghost"
 							size="icon"
-							onclick={() => { reminders = reminders.filter((_, idx) => idx !== i); }}
+							aria-label={$t('eventTypeEditor.reminders.remove', { number: i + 1 })}
+							onclick={() => { reminderMinutes = reminderMinutes.filter((_, index) => index !== i); }}
 						>
-							<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+							<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
 						</Button>
 					</div>
+				{:else}
+					<p class="text-sm text-muted-foreground">{$t('eventTypeEditor.reminders.disabled')}</p>
 				{/each}
-				{#if reminders.length < 5}
+				{#if reminderMinutes.length < 5}
 					<Button
 						type="button"
 						variant="outline"
 						size="sm"
 						onclick={() => {
-							const used = new Set(reminders);
-							const next = REMINDER_OPTIONS.find(o => !used.has(o.value));
-							if (next) reminders = [...reminders, next.value];
+							const next = reminderPresets.find((minutes) => !reminderMinutes.includes(minutes));
+							if (next !== undefined) reminderMinutes = [...reminderMinutes, next];
 						}}
 					>
 						{$t('eventTypeEditor.notifications.addReminder')}

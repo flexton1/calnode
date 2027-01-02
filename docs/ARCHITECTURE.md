@@ -116,7 +116,7 @@ partial unique index covers) — no TOCTOU between concurrent bookings.
   `acceptance_*`, see invite acceptance checks in §12),
   `event_type_hosts`
   (the host-roles table), `event_type_questions` (intake form),
-  `event_type_reminders` (per-ET `hours_before`, UNIQUE).
+  `event_type_reminders` (unique `minutes_before` values per event type).
 - **Availability:** `availability_rules` (weekly), `availability_overrides` (dated).
 - **Bookings:** `bookings` (primary `host_id`, `external_event_id`, status,
   `availability_override_by` - see §19),
@@ -477,11 +477,12 @@ An event type can set a **post-booking redirect** (`redirect_url`, `redirect_wit
   rotation pick one free; optional join if free) via the `booking_hosts`-join
   predicate; enforce the per-invitee active-booking cap (by email, inside the txn);
   insert `bookings` (host_id = primary) + a `booking_hosts` row per attendee
-  (`is_primary` flag) + attendee + answers. Double-book is guarded by both the
+  (`is_primary` flag) + attendee + answers. Commit eligible reminder jobs with the
+  booking. Double-book is guarded by both the
   app-level check (serialized) and a partial unique index on (host_id, start_at).
   HTTP 201 returns immediately; **side effects run in a background goroutine**:
   per-host Google Calendar event creation (store `external_event_id` per host),
-  per-host confirmation emails (by prefs), attendee confirmation, webhook, reminders.
+  per-host confirmation emails (by prefs), attendee confirmation, and webhook.
   **Idempotency (opt-in):** an `Idempotency-Key` header reserves the request
   (`idempotency_keys`, migration 00024); a retry with the same key + body replays
   the original 201 verbatim instead of creating a duplicate (agent/retry safety),
@@ -888,11 +889,12 @@ as the desired state:
   bordered header cell). Public-page CSP `img-src` allows `https:`/`data:` so the
   logo/banner load (`strictPublicCSP`). Brand is threaded into every send site
   (booking/cancel/reschedule/reassign + worker reminder).
-- Reminders: scheduled as `jobs` and sent by the worker (§13). One job per
-  `hours_before` entry, at `start_at - hours_before`, on create and again on
-  reschedule (`replaceReminderJobs`). A reminder whose moment passed more than
-  `reminderGrace` (5 min) ago is **skipped**, not sent at once: a booking made 5 h out
-  with `[24, 2]` gets only the 2 h reminder, since the confirmation covers the rest.
+- The worker sends one email reminder per configured lead time (§13). Event types
+  default to 3 hours and 30 minutes before the start. `reminder_minutes` sets a custom
+  schedule in whole minutes or disables reminders with an empty list. Saving a new
+  schedule also updates upcoming bookings. Jobs are committed with the booking when
+  it is created, rescheduled, or paid. A reminder becomes ineligible five minutes
+  after its scheduled time when Calnode builds or updates the schedule.
 - **Invite acceptance checks** (migration 00085, `acceptance.go`, per event type, off by
   default). A chain of `acceptance.check` jobs asks whether the booker accepted the invite:
   each of the 1-5 nudge steps that finds no acceptance raises `booking.acceptance_nudge` and
@@ -948,14 +950,14 @@ as the desired state:
   plus the notetaker events `recording.completed` / `transcript.ready` / `notes.ready`
   (reference payloads — booking-shaped, keyed by id; consumers fetch the artifact body
   via REST/MCP). **`booking.reminder`** fires from the `reminder.send` job, once per
-  configured `hours_before`, so an external SMS/push sender stays stateless: Calnode keeps
+  configured reminder, so an external SMS/push sender stays stateless. Calnode keeps
   owning scheduling, reschedules and cancellations, the receiver only delivers. It passes
   the same gates as the reminder email (booking still `confirmed`, host's
-  `notify_reminder` on) and carries `hours_before` in `data` whatever the webhook's field
-  selection. It is enqueued **before** the email with `EnqueueOnce`: the delivery ID is
-  derived from (webhook, booking, `hours_before`, `start_at`) and inserted with
-  `INSERT OR IGNORE`, so a job retried after a failed email collapses instead of
-  delivering twice, while a reschedule (new `start_at`) gets its own event.
+  `notify_reminder` on). The webhook carries `minutes_before` in `data` and also includes
+  `hours_before` for whole-hour reminders, regardless of the field selection. Calnode
+  enqueues it before sending the email. The delivery ID includes the webhook, booking,
+  reminder lead time, and booking start, so an email retry reuses the same delivery ID
+  and a reschedule gets a new delivery ID.
   **`booking.acceptance_nudge`** (§12) works the same way for guests who have not accepted
   the invite, and always carries `nudge_number` (from 1). A delivery can be
   missed (receiver down past the retries), so a consumer that must converge pairs the

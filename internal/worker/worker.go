@@ -12,12 +12,15 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/calnode/calnode/internal/branding"
 	"github.com/calnode/calnode/internal/i18n"
 	"github.com/calnode/calnode/internal/mailer"
 	"github.com/calnode/calnode/internal/netutil"
+	"github.com/calnode/calnode/internal/reminder"
 	"github.com/calnode/calnode/internal/webhook"
 )
 
@@ -238,18 +241,25 @@ func (w *Worker) Poll(ctx context.Context) {
 		lockedUntil := time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339)
 		res, err := w.db.ExecContext(ctx,
 			`UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_until = ?
-			 WHERE id = ? AND status = 'pending'`,
-			lockedUntil, j.id)
+			 WHERE id = ? AND status = 'pending' AND attempts = ? AND run_at <= ?`,
+			lockedUntil, j.id, j.attempts, now)
 		if err != nil {
 			w.logger.Error("worker: claim job", "error", err, "job_id", j.id)
 			continue
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			continue // claimed by another worker
+			continue // the job changed after the poll selected it
 		}
 		j.attempts++
 
-		if err := w.processJob(ctx, j.typ, j.payload); err != nil {
+		err = w.processJob(ctx, j.typ, j.payload)
+		if errors.Is(err, errObsoleteReminder) {
+			err = w.finishObsoleteReminder(ctx, j.id, lockedUntil, j.payload)
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil {
 			w.logger.Error("worker: process job", "error", err, "job_id", j.id, "type", j.typ)
 			finishedAt := time.Now().UTC().Format(time.RFC3339Nano)
 			if j.attempts >= j.maxAttempts {
@@ -307,10 +317,7 @@ func (w *Worker) processJob(ctx context.Context, typ, payload string) error {
 }
 
 func (w *Worker) sendReminder(ctx context.Context, payload string) error {
-	var p struct {
-		BookingID   string `json:"booking_id"`
-		HoursBefore int    `json:"hours_before"`
-	}
+	var p reminder.JobPayload
 	if err := json.Unmarshal([]byte(payload), &p); err != nil {
 		return fmt.Errorf("worker: reminder: parse payload: %w", err)
 	}
@@ -320,18 +327,18 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 	// Skip if booking is deleted or no longer confirmed.
 	var d mailer.BookingData
 	d.BookingID = p.BookingID
-	var startAt, endAt, status, hostID, createdAt string
+	var startAt, endAt, status, hostID, createdAt, eventTypeID, paymentStatus string
 	var locVal, msgReminder, subjReminder sql.NullString
 	var notifyReminder int
 	err := w.db.QueryRowContext(ctx, `
-		SELECT b.status, b.start_at, b.end_at, b.location_value, b.host_id, b.created_at,
+		SELECT b.status, b.start_at, b.end_at, b.location_value, b.host_id, b.created_at, b.event_type_id, b.payment_status,
 		       et.name, et.slug, et.msg_reminder, et.subj_reminder,
 		       u.name, u.email, COALESCE(u.notify_reminder, 1)
 		FROM bookings b
 		JOIN event_types et ON et.id = b.event_type_id
 		JOIN users u ON u.id = b.host_id
 		WHERE b.id = ?`, p.BookingID).
-		Scan(&status, &startAt, &endAt, &locVal, &hostID, &createdAt,
+		Scan(&status, &startAt, &endAt, &locVal, &hostID, &createdAt, &eventTypeID, &paymentStatus,
 			&d.EventTypeName, &d.EventTypeSlug, &msgReminder, &subjReminder,
 			&d.HostName, &d.HostEmail, &notifyReminder)
 	if err == sql.ErrNoRows {
@@ -340,8 +347,8 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 	if err != nil {
 		return fmt.Errorf("worker: reminder: load booking: %w", err)
 	}
-	if status != "confirmed" {
-		return nil // cancelled or otherwise; skip silently
+	if status != "confirmed" || (paymentStatus != "none" && paymentStatus != "paid") {
+		return nil // cancelled or awaiting payment
 	}
 	if notifyReminder == 0 {
 		return nil // host has disabled reminder emails
@@ -350,6 +357,22 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 	var parseErr error
 	if d.StartAt, parseErr = time.Parse(time.RFC3339Nano, startAt); parseErr != nil {
 		return fmt.Errorf("worker: reminder: parse start_at %q: %w", startAt, parseErr)
+	}
+	if !d.StartAt.After(time.Now()) {
+		return nil
+	}
+	if !p.MatchesStart(d.StartAt) {
+		return errObsoleteReminder
+	}
+	minutesBefore := p.OffsetMinutes()
+	if p.StartAt != "" && minutesBefore > 0 {
+		minutes, err := reminder.LoadSchedule(ctx, w.db, eventTypeID)
+		if err != nil {
+			return fmt.Errorf("worker: reminder: %w", err)
+		}
+		if !slices.Contains(minutes, minutesBefore) {
+			return errObsoleteReminder
+		}
 	}
 	if d.EndAt, parseErr = time.Parse(time.RFC3339Nano, endAt); parseErr != nil {
 		return fmt.Errorf("worker: reminder: parse end_at %q: %w", endAt, parseErr)
@@ -364,7 +387,7 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 		d.SubjectOverride = subjReminder.String
 	}
 
-	if err := w.enqueueReminderWebhook(ctx, p.BookingID, p.HoursBefore, hostID, status, createdAt, d); err != nil {
+	if err := w.enqueueReminderWebhook(ctx, p.BookingID, minutesBefore, hostID, status, createdAt, d); err != nil {
 		return err
 	}
 
@@ -399,17 +422,25 @@ func (w *Worker) sendReminder(ctx context.Context, payload string) error {
 // after the same checks that gate the email (booking still confirmed, host's
 // notify_reminder on), so an external SMS/push sender stays off whenever the email
 // would. It runs before the email: if sending the email fails the job retries, and the
-// delivery key (booking, hours_before, start) collapses the second enqueue, so the
+// delivery key (booking, reminder offset, start) collapses the second enqueue, so the
 // receiver never gets the same reminder twice. A reschedule changes start_at and
 // therefore the key, so the new time gets its own reminder.
-func (w *Worker) enqueueReminderWebhook(ctx context.Context, bookingID string, hoursBefore int,
+func (w *Worker) enqueueReminderWebhook(ctx context.Context, bookingID string, minutesBefore int,
 	hostID, status, createdAt string, d mailer.BookingData) error {
 	start := d.StartAt.UTC().Format(time.RFC3339)
 	created := createdAt
 	if t, err := time.Parse(time.RFC3339Nano, createdAt); err == nil {
 		created = t.UTC().Format(time.RFC3339)
 	}
-	key := fmt.Sprintf("booking.reminder|%s|%d|%s", bookingID, hoursBefore, start)
+	// Keep the existing delivery key and hours_before field for whole-hour jobs.
+	// Subhour offsets use a minute marker so they cannot collide with old keys.
+	var hoursBefore int
+	offset := fmt.Sprintf("%dm", minutesBefore)
+	if minutesBefore%60 == 0 {
+		hoursBefore = minutesBefore / 60
+		offset = strconv.Itoa(hoursBefore)
+	}
+	key := fmt.Sprintf("booking.reminder|%s|%s|%s", bookingID, offset, start)
 	if err := w.svc.EnqueueOnce(ctx, "booking.reminder", webhook.BookingPayload{
 		ID:            bookingID,
 		EventTypeSlug: d.EventTypeSlug,
@@ -420,6 +451,7 @@ func (w *Worker) enqueueReminderWebhook(ctx context.Context, bookingID string, h
 		LocationValue: d.LocationValue,
 		CreatedAt:     created,
 		HoursBefore:   hoursBefore,
+		MinutesBefore: minutesBefore,
 	}, key); err != nil {
 		return fmt.Errorf("worker: reminder: enqueue booking.reminder webhook: %w", err)
 	}

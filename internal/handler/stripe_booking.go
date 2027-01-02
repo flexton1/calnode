@@ -19,8 +19,8 @@ const (
 	cancelCheckoutFailed     = "checkout failed"
 )
 
-// startBookingCheckout creates a payment session for a held (pending) booking, marks the
-// booking pending_payment, and returns the hosted checkout URL to redirect the booker to.
+// startBookingCheckout creates and records a payment session for a held booking,
+// then returns the hosted checkout URL to redirect the booker to.
 func (h *Handler) startBookingCheckout(ctx context.Context, provider payments.Provider, bookingID string, priceCents int, currency, productName, slug, email string) (string, error) {
 	if currency == "" {
 		currency = "usd"
@@ -44,7 +44,7 @@ func (h *Handler) startBookingCheckout(ctx context.Context, provider payments.Pr
 		return "", err
 	}
 	if _, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET payment_status = 'pending', payment_provider = ?, payment_session_id = ?
+		`UPDATE bookings SET payment_provider = ?, payment_session_id = ?
 		 WHERE id = ?`,
 		provider.Name(), sess.ID, bookingID); err != nil {
 		return "", err
@@ -77,7 +77,11 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 	case payments.EventCheckoutCompleted:
 		if ev.Session != nil && ev.Session.Paid {
 			if id := ev.Session.Metadata["booking_id"]; id != "" {
-				h.confirmPaidBooking(context.Background(), id, ev.Session.PaymentRef, int(ev.Session.AmountMinor), ev.Session.Currency)
+				if err := h.confirmPaidBooking(context.Background(), id, ev.Session.PaymentRef, int(ev.Session.AmountMinor), ev.Session.Currency); err != nil {
+					h.logger.ErrorContext(r.Context(), "stripe: confirm payment", "error", err, "booking_id", id)
+					h.writeError(w, http.StatusInternalServerError, "could not confirm payment")
+					return
+				}
 			}
 		}
 	case payments.EventCheckoutExpired:
@@ -94,27 +98,16 @@ func (h *Handler) StripeWebhook(w http.ResponseWriter, r *http.Request) {
 // confirmPaidBooking flips a held booking to paid, records the charged amount, and fires the
 // deferred confirmation side-effects. Idempotent: the conditional UPDATE (payment_status=
 // 'pending') ensures only the first delivery of a (possibly retried) webhook dispatches.
-func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) {
+func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentIntentID string, amountCents int, currency string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	res, err := h.db.ExecContext(ctx,
-		`UPDATE bookings SET payment_status = 'paid', payment_ref = ?,
-		     amount_paid_cents = ?, amount_paid_currency = ?
-		 WHERE id = ? AND payment_status = 'pending'`,
-		paymentIntentID, amountCents, currency, bookingID)
+	b, err := h.bookingSvc.ConfirmPayment(ctx, bookingID, paymentIntentID, amountCents, currency)
 	if err != nil {
-		h.logger.ErrorContext(ctx, "stripe: mark booking paid", "error", err, "booking_id", bookingID)
-		return
+		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return // already processed (or not a pending paid booking) — don't double-dispatch
-	}
-
-	b, err := h.bookingSvc.Get(ctx, bookingID)
-	if err != nil || b == nil {
-		h.logger.ErrorContext(ctx, "stripe: load paid booking", "error", err, "booking_id", bookingID)
-		return
+	if b == nil || b.Status != "confirmed" {
+		return nil // a late payment can still be recorded after the hold was cancelled
 	}
 	// Reconstruct the confirmation context from the booking's event type + organizer.
 	var in bookingConfirmationInput
@@ -126,12 +119,13 @@ func (h *Handler) confirmPaidBooking(ctx context.Context, bookingID, paymentInte
 		WHERE b.id = ?`, bookingID).
 		Scan(&in.EventTypeName, &in.EventTypeSlug, &in.LocationType, &in.OrganizerName, &in.OrganizerEmail, &in.OrganizerTimezone, &in.OrganizerLocale); err != nil {
 		h.logger.ErrorContext(ctx, "stripe: load confirmation input", "error", err, "booking_id", bookingID)
-		return
+		return nil
 	}
 	// Run the same side-effects a free booking gets (calendar, emails, Zoom/Meet, webhooks) in
 	// the background, so the webhook is acknowledged immediately (well under Stripe's timeout).
 	// dispatchBookingConfirmation manages its own context, so fire-and-forget is safe.
 	go h.dispatchBookingConfirmation(b, in) // #nosec G118 -- deliberately its own context.Background(); see dispatchBookingConfirmation's doc comment
+	return nil
 }
 
 // releaseUnpaidHold cancels a still-pending booking whose Checkout session expired, freeing

@@ -25,7 +25,8 @@ function mockEditor(
 		slug: 'intro', name: 'Intro call', display_order: 0, duration_minutes: 30, slot_interval_minutes: 30,
 		is_active: true, visibility: 'public', location_type: 'link', location_value: 'https://example.com/meet',
 		buffer_before_minutes: 0, buffer_after_minutes: 0, min_notice_minutes: 0, max_future_days: 60,
-		max_active_bookings: 1, acceptance_enabled: true, routing_mode: mode, rr_strategy: 'even', owner_id: 'host', ...settings
+		max_active_bookings: 1, acceptance_enabled: true, routing_mode: mode, rr_strategy: 'even', owner_id: 'host',
+		reminder_minutes: [180, 30], ...settings
 	};
 	vi.mocked(api.get).mockImplementation(async <T>(path: string): Promise<T> => {
 		const currentPath = `/v1/event-types/${eventType.slug}`;
@@ -223,6 +224,53 @@ test('omits an unchanged acceptance note and its photo when saving other setting
 	const patch = vi.mocked(api.patch).mock.calls[0][1];
 	expect(patch).not.toHaveProperty('msg_acceptance');
 	expect(patch).not.toHaveProperty('msg_acceptance_html');
+});
+
+test('shows the two default reminders and leaves them unchanged when saving other settings', async () => {
+	mockEditor('fixed', []);
+	const view = await render(EventTypeEditor);
+	await view.getByRole('button', { name: 'Notifications', exact: true }).click();
+	await expect.element(view.getByRole('combobox', { name: 'Reminder 1', exact: true })).toHaveTextContent('3 hours before');
+	await expect.element(view.getByRole('combobox', { name: 'Reminder 2', exact: true })).toHaveTextContent('30 minutes before');
+	await view.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect.poll(() => api.patch).toHaveBeenCalledTimes(1);
+	expect(vi.mocked(api.patch).mock.calls[0][1]).not.toHaveProperty('reminder_minutes');
+});
+
+test('edits and saves minute-level reminders for a group event', async () => {
+	mockEditor('collective', [{ ...host, role: 'required' }], { reminder_minutes: [180, 45] });
+	const view = await render(EventTypeEditor);
+	await view.getByRole('button', { name: 'Notifications', exact: true }).click();
+	const secondReminder = view.getByRole('combobox', { name: 'Reminder 2', exact: true });
+	await expect.element(secondReminder).toHaveTextContent('45 minutes before');
+	await secondReminder.click();
+	await expect.element(browser.getByRole('option', { name: '3 hours before', exact: true })).toHaveAttribute('data-disabled');
+	await browser.getByRole('option', { name: '30 minutes before', exact: true }).click();
+	await view.getByRole('button', { name: 'Add reminder' }).click();
+	await expect.element(view.getByRole('combobox', { name: 'Reminder 3', exact: true })).toHaveTextContent('15 minutes before');
+	await view.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({ reminder_minutes: [180, 30, 15] }));
+	await expect.element(secondReminder).toHaveTextContent('30 minutes before');
+});
+
+test('disables reminders when every reminder is removed', async () => {
+	mockEditor('fixed', []);
+	const view = await render(EventTypeEditor);
+	await view.getByRole('button', { name: 'Notifications', exact: true }).click();
+	await view.getByRole('button', { name: 'Remove reminder 2', exact: true }).click();
+	await view.getByRole('button', { name: 'Remove reminder 1', exact: true }).click();
+	await view.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect.poll(() => api.patch).toHaveBeenCalledWith(eventPath, expect.objectContaining({ reminder_minutes: [] }));
+	await expect.element(view.getByText('Reminders are off for this event type.', { exact: true })).toBeVisible();
+});
+
+test('shows where to enable email delivery when reminders are scheduled', async () => {
+	mockEditor('fixed', [], { email_ready: false });
+	const view = await render(EventTypeEditor);
+	await view.getByRole('button', { name: 'Notifications', exact: true }).click();
+	await expect.element(view.getByRole('link', { name: 'Set up email delivery', exact: true }))
+		.toHaveAttribute('href', expect.stringMatching(/\/settings\/email$/));
+	await expect.element(view.getByRole('combobox', { name: 'Reminder 1', exact: true })).toBeEnabled();
 });
 
 test('assigns and clears an event type category in the general settings', async () => {

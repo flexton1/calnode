@@ -307,8 +307,8 @@ func (h *Handler) RescheduleByToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // rescheduleSideEffects moves the calendar event(s) to the new time, rotates the
-// manage token, emails attendee + host, fires the booking.rescheduled webhook, and
-// reschedules reminders. Intended to run in its own goroutine; every failure is
+// manage token, emails attendee + host, and fires the booking.rescheduled webhook.
+// Intended to run in its own goroutine; every failure is
 // logged, never fatal. Shared by the manage-link RescheduleByToken handler and the
 // MCP reschedule_booking tool.
 func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID string, previousStart, previousEnd time.Time) {
@@ -385,10 +385,6 @@ func (h *Handler) rescheduleSideEffects(bCopy booking.Booking, capturedEtID stri
 		}); err != nil {
 			h.logger.Error("enqueue booking.rescheduled webhook", "error", err, "booking_id", bCopy.ID)
 		}
-	}
-
-	if err := h.replaceReminderJobs(ctx, bCopy.ID, capturedEtID, bCopy.StartAt); err != nil {
-		h.logger.Error("reschedule: replace reminder jobs", "error", err, "booking_id", bCopy.ID)
 	}
 }
 

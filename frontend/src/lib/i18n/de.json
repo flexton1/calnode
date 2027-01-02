@@ -1957,7 +1957,7 @@
 		},
 		"notifications": {
 			"reminders": "Erinnerungen",
-			"remindersHint": "Senden Sie Teilnehmern vor dem Termin eine Erinnerungs-E-Mail. Ohne eigene Einstellung standardmäßig 24 Stunden vorher.",
+			"remindersHint": "Standardmäßig erhalten Teilnehmer eine Erinnerungs-E-Mail 3 Stunden und eine weitere 30 Minuten vor dem Termin.",
 			"addReminder": "+ Erinnerung hinzufügen",
 			"customMessages": "Benutzerdefinierte Nachrichten",
 			"customMessagesHint": "Fügen Sie optional einen Hinweis hinzu, der an die jeweilige E-Mail-Art angehängt wird.",
@@ -2132,17 +2132,12 @@
 			"buttonText": "Termin buchen"
 		},
 		"reminders": {
-			"option": {
-				"1h": "1 Stunde vorher",
-				"2h": "2 Stunden vorher",
-				"4h": "4 Stunden vorher",
-				"8h": "8 Stunden vorher",
-				"12h": "12 Stunden vorher",
-				"24h": "24 Stunden vorher",
-				"48h": "2 Tage vorher",
-				"72h": "3 Tage vorher",
-				"168h": "1 Woche vorher"
-			}
+			"before": "{duration} vorher",
+			"label": "Erinnerung {number}",
+			"remove": "Erinnerung {number} entfernen",
+			"disabled": "Erinnerungen sind für diesen Termintyp deaktiviert.",
+			"emailRequired": "{settings}, um Erinnerungs-E-Mails zu senden.",
+			"emailSettings": "E-Mail-Versand einrichten"
 		},
 		"preview": {
 			"sampleAttendee": "Alex Johnson",

@@ -1,16 +1,17 @@
 package handler
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/calnode/calnode/internal/booking"
 	"github.com/calnode/calnode/internal/db"
 	"github.com/calnode/calnode/internal/mailer"
+	"github.com/calnode/calnode/internal/reminder"
 	"github.com/calnode/calnode/internal/uid"
 )
 
@@ -97,9 +98,10 @@ type eventTypeJSON struct {
 	MsgAcceptance         *string `json:"msg_acceptance"`
 	MsgAcceptanceHTML     *string `json:"msg_acceptance_html,omitempty"`
 	SubjAcceptance        *string `json:"subj_acceptance"`
-	PriceCents            int     `json:"price_cents"` // 0 = free
-	Currency              string  `json:"currency"`    // ISO 4217, lowercase (e.g. "usd")
-	Reminders             []int   `json:"reminders"`   // hours_before values
+	PriceCents            int     `json:"price_cents"`      // 0 = free
+	Currency              string  `json:"currency"`         // ISO 4217, lowercase (e.g. "usd")
+	Reminders             []int   `json:"reminders"`        // legacy whole-hour custom offsets
+	ReminderMinutes       []int   `json:"reminder_minutes"` // effective offsets before the start
 	// Archived is true when the event type has been archived — hidden from the default
 	// list, with is_active forced off so it stops taking bookings. Reversible.
 	Archived bool `json:"archived"`
@@ -145,6 +147,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	var et eventTypeJSON
 	var desc, locVal, msgConf, msgCancel, msgResched, msgRemind, msgGreeting, redirectURL sql.NullString
 	var subjConf, subjCancel, subjResched, subjRemind, msgAccept, subjAccept, msgAcceptHTML sql.NullString
+	var reminderMinutes sql.NullString
 	var nudges string
 	var isActive, showTaken, showNext, answersInHostEmail, redirectWithID, answersInCalendar int
 	var visibilityRaw string
@@ -162,7 +165,7 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 		&et.PriceCents, &et.Currency, &et.InviteDelivery, &et.DisplayOrder,
 		&answersInHostEmail, &redirectURL, &redirectWithID, &answersInCalendar, &et.AnswersLater,
 		&et.AcceptanceEnabled, &nudges, &et.AcceptanceCancelAfter, &et.AcceptanceDaytimeOnly,
-		&msgAccept, &subjAccept, &et.CategoryID, &msgAcceptHTML,
+		&msgAccept, &subjAccept, &et.CategoryID, &reminderMinutes, &msgAcceptHTML,
 	}
 	dests = append(dests, trailing...)
 	err := s.Scan(dests...)
@@ -227,7 +230,15 @@ func scanEventTypeRow(s rowScanner, trailing ...any) (*eventTypeJSON, error) {
 	if err := json.Unmarshal([]byte(nudges), &et.AcceptanceNudges); err != nil {
 		return nil, fmt.Errorf("parse acceptance_nudge_minutes: %w", err)
 	}
-	et.Reminders = []int{} // initialise to non-nil so JSON encodes as [] not null
+	et.Reminders = []int{}
+	if reminderMinutes.Valid {
+		if err := json.Unmarshal([]byte(reminderMinutes.String), &et.ReminderMinutes); err != nil {
+			return nil, fmt.Errorf("parse reminder_minutes: %w", err)
+		}
+		et.Reminders = wholeHourReminders(et.ReminderMinutes)
+	} else {
+		et.ReminderMinutes = reminder.DefaultSchedule()
+	}
 	return &et, nil
 }
 
@@ -243,7 +254,11 @@ const etColumns = `id, slug, name, description,
 	price_cents, currency, invite_delivery, display_order,
 	answers_in_host_email, redirect_url, redirect_with_booking_id, answers_in_calendar_event, answers_later,
 	acceptance_enabled, acceptance_nudge_minutes, acceptance_cancel_after_minutes, acceptance_daytime_only,
-	msg_acceptance, subj_acceptance, category_id`
+	msg_acceptance, subj_acceptance, category_id,
+	CASE WHEN reminders_configured = 1 THEN (
+		SELECT json_group_array(minutes_before ORDER BY minutes_before DESC)
+		FROM event_type_reminders WHERE event_type_id = event_types.id
+	) END`
 
 const etDetailColumns = etColumns + ", msg_acceptance_html"
 
@@ -307,27 +322,6 @@ func boolArg(b bool) int {
 	}
 	return 0
 }
-
-// loadReminders fetches the hours_before list for an event type and sets et.Reminders.
-func (h *Handler) loadReminders(ctx context.Context, etID string, et *eventTypeJSON) error {
-	rows, err := h.db.QueryContext(ctx,
-		`SELECT hours_before FROM event_type_reminders WHERE event_type_id = ? ORDER BY hours_before DESC`, etID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var hb int
-		if err := rows.Scan(&hb); err != nil {
-			return err
-		}
-		et.Reminders = append(et.Reminders, hb)
-	}
-	return rows.Err()
-}
-
-// validReminderHours is the allowed set of hours_before values.
-var validReminderHours = map[int]bool{1: true, 2: true, 4: true, 8: true, 12: true, 24: true, 48: true, 72: true, 168: true}
 
 type createEventTypeRequest struct {
 	Slug                string  `json:"slug" jsonschema:"URL slug such as intro-call; normalized to lowercase letters and digits joined by hyphens"`
@@ -605,11 +599,6 @@ func (h *Handler) GetEventType(w http.ResponseWriter, r *http.Request) {
 	et.InviteSenderReady = h.inviteSenderReady(r.Context())
 	et.EmailReady = h.isEmailEnabled()
 	et.RSVPTrackingReady = h.rsvpAddress(r.Context()) != ""
-	if err := h.loadReminders(r.Context(), et.ID, et); err != nil {
-		h.logger.ErrorContext(r.Context(), "get event type: load reminders", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
 	h.writeJSON(w, http.StatusOK, et)
 }
 
@@ -660,7 +649,8 @@ type patchEventTypeRequest struct {
 	SubjAcceptance        *string `json:"subj_acceptance,omitempty"`
 	PriceCents            *int    `json:"price_cents,omitempty" jsonschema:"price in cents, or 0 for free"`
 	Currency              *string `json:"currency,omitempty" jsonschema:"lowercase ISO 4217 currency code such as usd"`
-	Reminders             *[]int  `json:"reminders,omitempty" jsonschema:"reminder lead times in hours, or an empty list to clear all reminders"`
+	Reminders             *[]int  `json:"reminders,omitempty" jsonschema:"legacy lead times in whole hours. Use reminder_minutes to manage sub-hour timings or restore defaults after turning reminders off."`
+	ReminderMinutes       *[]int  `json:"reminder_minutes,omitempty" jsonschema:"up to five unique reminder lead times in minutes (1 to 10080), or an empty list to turn reminders off"`
 
 	Hosts *[]eventTypeHostInput `json:"hosts,omitempty" jsonschema:"replace all hosts together with the event type settings"`
 }
@@ -681,24 +671,10 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate reminders list before touching the DB.
-	if req.Reminders != nil {
-		if len(*req.Reminders) > 5 {
-			h.writeError(w, http.StatusBadRequest, "at most 5 reminders per event type")
-			return
-		}
-		seen := make(map[int]bool, len(*req.Reminders))
-		for _, hb := range *req.Reminders {
-			if !validReminderHours[hb] {
-				h.writeError(w, http.StatusBadRequest, "reminder hours_before must be one of: 1, 2, 4, 8, 12, 24, 48, 72, 168")
-				return
-			}
-			if seen[hb] {
-				h.writeError(w, http.StatusBadRequest, "reminder lead times must be unique")
-				return
-			}
-			seen[hb] = true
-		}
+	newReminders, updateReminders, err := parseReminderUpdate(req.ReminderMinutes, req.Reminders)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	var setClauses []string
@@ -941,7 +917,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 	// location below).
 	var etID, ownerID, curLocType, curLocVal, curInviteDelivery, curRedirectURL, curNudges string
 	var curCancelAfter int
-	err := h.db.QueryRowContext(r.Context(),
+	err = h.db.QueryRowContext(r.Context(),
 		`SELECT id, user_id, location_type, COALESCE(location_value, ''), invite_delivery, COALESCE(redirect_url, ''),
 		        acceptance_nudge_minutes, acceptance_cancel_after_minutes FROM event_types WHERE slug = ?`, slug).
 		Scan(&etID, &ownerID, &curLocType, &curLocVal, &curInviteDelivery, &curRedirectURL, &curNudges, &curCancelAfter)
@@ -1161,8 +1137,8 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.Reminders != nil {
-		if err := replaceEventTypeReminders(r.Context(), tx, etID, *req.Reminders); err != nil {
+	if updateReminders {
+		if err := updateEventTypeReminders(r.Context(), tx, etID, newReminders, req.Reminders != nil, time.Now()); err != nil {
 			h.logger.ErrorContext(r.Context(), "patch event type: replace reminders", "error", err)
 			h.writeError(w, http.StatusInternalServerError, "internal error")
 			return
@@ -1193,11 +1169,7 @@ func (h *Handler) PatchEventType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	et.Archived = archived
-	if err := h.loadReminders(r.Context(), etID, et); err != nil {
-		h.logger.ErrorContext(r.Context(), "fetch patched event type: load reminders", "error", err)
-		h.writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
+	et.EmailReady = h.isEmailEnabled()
 	et.setOwnership(user, ownerID)
 	h.logForeignEventTypeChange(r.Context(), "update", etID, ownerID, user)
 	h.writeJSON(w, http.StatusOK, et)
@@ -1210,22 +1182,6 @@ func nullableString(s string) any {
 		return nil
 	}
 	return s
-}
-
-// replaceEventTypeReminders replaces the reminder schedule inside the caller's transaction.
-func replaceEventTypeReminders(ctx context.Context, tx *sql.Tx, etID string, newHours []int) error {
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM event_type_reminders WHERE event_type_id = ?`, etID); err != nil {
-		return err
-	}
-	for _, hb := range newHours {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO event_type_reminders (id, event_type_id, hours_before) VALUES (?, ?, ?)`,
-			uid.New(), etID, hb); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // DeleteEventType handles DELETE /v1/event-types/{slug}.
